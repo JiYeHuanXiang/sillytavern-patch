@@ -2800,5 +2800,8 @@
     "The request did not stop in time and was force-closed.": "請求未能及時停止，已被強制結束。",
     "Generation stopped": "生成已停止",
     "Failed to send message": "傳送訊息失敗",
-    "Unknown error": "未知錯誤"
+    "Unknown error": "未知錯誤",
+    "API returned an empty response": "API 回傳了空回應",
+    "API returned an empty response: the output limit was reached before any reply text. Increase the response length and regenerate.": "API 回傳了空回應：在輸出正文之前就用盡了輸出額度。請提高回應長度後重新生成。",
+    "API returned an empty response: the model finished without writing a reply. This is usually a provider glitch; regenerate to try again.": "API 回傳了空回應：模型結束了回應但沒有輸出正文（常見於思考模型把正文寫進了思維鏈）。請重新生成再試一次。"
 }

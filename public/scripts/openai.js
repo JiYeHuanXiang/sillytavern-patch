@@ -83,6 +83,7 @@ import { ToolManager } from './tool-calling.js';
 import { accountStorage } from './util/AccountStorage.js';
 import { COMETAPI_IGNORE_PATTERNS, IGNORE_SYMBOL, MEDIA_DISPLAY, MEDIA_TYPE } from './constants.js';
 import { syncNanoGptProvidersForModel, syncOpenRouterProvidersForModel, updateNanoGptProvidersWarning, updateOpenRouterProvidersWarning } from './textgen-models.js';
+import { hasVisibleResponseOutput, hasVisibleStreamOutput } from './util/empty-response.js';
 
 export {
     openai_messages_count,
@@ -3366,6 +3367,14 @@ export async function createGenerationParameters(settings, model, type, messages
 }
 
 /**
+ * How many times a streaming request is retried when the provider finishes a turn without any
+ * user-visible output (no text, tool calls or images). Reasoning-only completions are treated
+ * as empty: DeepSeek V4 thinking mode intermittently puts the whole reply into
+ * `reasoning_content` and closes with `finish_reason: "stop"` (deepseek-ai/DeepSeek-V3#1673).
+ */
+const MAX_EMPTY_STREAM_RETRIES = 1;
+
+/**
  * Send a chat completion request to backend
  * @param {string} type Request type (impersonate, quiet, continue, etc)
  * @param {ChatCompletionMessage[]} messages Array of chat completion messages
@@ -3404,21 +3413,24 @@ async function sendOpenAIRequest(type, messages, signal, { jsonSchema = null } =
     await eventSource.emit(event_types.CHAT_COMPLETION_SETTINGS_READY, generate_data);
 
     const generate_url = '/api/backends/chat-completions/generate';
-    const response = await fetch(generate_url, {
-        method: 'POST',
-        body: JSON.stringify(generate_data),
-        headers: getRequestHeaders(),
-        signal: signal,
-    });
 
-    if (!response.ok) {
-        tryParseStreamingError(response, await response.text());
-        throw new Error(`Got response status ${response.status}`);
+    async function requestCompletion() {
+        const response = await fetch(generate_url, {
+            method: 'POST',
+            body: JSON.stringify(generate_data),
+            headers: getRequestHeaders(),
+            signal: signal,
+        });
+
+        if (!response.ok) {
+            tryParseStreamingError(response, await response.text());
+            throw new Error(`Got response status ${response.status}`);
+        }
+
+        return response;
     }
+
     if (stream) {
-        const eventStream = getEventSourceStream();
-        response.body.pipeThrough(eventStream);
-        const reader = eventStream.readable.getReader();
         const streamingSource = oai_settings.chat_completion_source === chat_completion_sources.MINIMAX && isMinimaxAnthropicEndpoint(oai_settings.minimax_endpoint)
             ? chat_completion_sources.CLAUDE
             : null;
@@ -3428,56 +3440,97 @@ async function sendOpenAIRequest(type, messages, signal, { jsonSchema = null } =
             const swipeStates = [];
             const toolCalls = [];
             const state = { reasoning: '', images: [], signature: '', toolSignatures: {} };
-            while (true) {
-                const { done, value } = await reader.read();
-                if (done) {
-                    if (isDeepSeek) {
-                        dsLastSentMessages = structuredClone(messagesWithSource);
-                    }
-                    return;
-                }
-                const rawData = value.data;
-                if (rawData === '[DONE]') {
-                    if (isDeepSeek) {
-                        dsLastSentMessages = structuredClone(messagesWithSource);
-                    }
-                    return;
-                }
-                tryParseStreamingError(response, rawData);
-                const parsed = JSON.parse(rawData);
-                const cacheUsage = extractCacheUsage(parsed);
 
-                // Extract DeepSeek cache usage from the final streaming chunk
-                if (isDeepSeek && parsed?.usage) {
-                    dsCacheDiag.hitTokens = parsed.usage.prompt_cache_hit_tokens || 0;
-                    dsCacheDiag.missTokens = parsed.usage.prompt_cache_miss_tokens || 0;
-                    const total = dsCacheDiag.hitTokens + dsCacheDiag.missTokens;
-                    dsCacheDiag.hitRate = total > 0 ? Math.round((dsCacheDiag.hitTokens / total) * 100) : 0;
-                    updateDeepSeekCacheDiagnosticsUI();
+            for (let attempt = 0; ; attempt++) {
+                if (attempt > 0) {
+                    console.warn(`[ST] The chat completion stream produced no visible output, retrying (attempt ${attempt + 1})`, type);
+                    // Only the reasoning/signature state of the discarded attempt is left to clean
+                    // up: any visible output would have prevented the retry.
+                    state.reasoning = '';
+                    state.signature = '';
+                    state.toolSignatures = {};
                 }
 
-                if (canMultiSwipe && Array.isArray(parsed?.choices)) {
-                    for (const choice of parsed.choices) {
-                        const choiceData = { ...parsed, choices: [choice] };
-                        if (choice.index > 0) {
-                            const swipeIndex = choice.index - 1;
-                            swipeStates[swipeIndex] ??= { reasoning: '', images: [], signature: '', toolSignatures: {} };
-                            swipes[swipeIndex] = (swipes[swipeIndex] || '') +
-                                getStreamingReply(choiceData, swipeStates[swipeIndex], { chatCompletionSource: streamingSource });
-                        } else if (choice.index === 0 || choice.index === undefined) {
-                            text += getStreamingReply(choiceData, state, { chatCompletionSource: streamingSource });
+                const response = await requestCompletion();
+                const eventStream = getEventSourceStream();
+                response.body.pipeThrough(eventStream);
+                const reader = eventStream.readable.getReader();
+                let finishReason = null;
+
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (done) {
+                        if (isDeepSeek) {
+                            dsLastSentMessages = structuredClone(messagesWithSource);
                         }
+                        break;
                     }
-                } else {
-                    text += getStreamingReply(parsed, state, { chatCompletionSource: streamingSource });
+                    const rawData = value.data;
+                    if (rawData === '[DONE]') {
+                        if (isDeepSeek) {
+                            dsLastSentMessages = structuredClone(messagesWithSource);
+                        }
+                        break;
+                    }
+                    tryParseStreamingError(response, rawData);
+                    const parsed = JSON.parse(rawData);
+                    const cacheUsage = extractCacheUsage(parsed);
+                    finishReason = parsed?.choices?.[0]?.finish_reason ?? finishReason;
+
+                    // Extract DeepSeek cache usage from the final streaming chunk
+                    if (isDeepSeek && parsed?.usage) {
+                        dsCacheDiag.hitTokens = parsed.usage.prompt_cache_hit_tokens || 0;
+                        dsCacheDiag.missTokens = parsed.usage.prompt_cache_miss_tokens || 0;
+                        const total = dsCacheDiag.hitTokens + dsCacheDiag.missTokens;
+                        dsCacheDiag.hitRate = total > 0 ? Math.round((dsCacheDiag.hitTokens / total) * 100) : 0;
+                        updateDeepSeekCacheDiagnosticsUI();
+                    }
+
+                    if (canMultiSwipe && Array.isArray(parsed?.choices)) {
+                        for (const choice of parsed.choices) {
+                            const choiceData = { ...parsed, choices: [choice] };
+                            if (choice.index > 0) {
+                                const swipeIndex = choice.index - 1;
+                                swipeStates[swipeIndex] ??= { reasoning: '', images: [], signature: '', toolSignatures: {} };
+                                swipes[swipeIndex] = (swipes[swipeIndex] || '') +
+                                    getStreamingReply(choiceData, swipeStates[swipeIndex], { chatCompletionSource: streamingSource });
+                            } else if (choice.index === 0 || choice.index === undefined) {
+                                text += getStreamingReply(choiceData, state, { chatCompletionSource: streamingSource });
+                            }
+                        }
+                    } else {
+                        text += getStreamingReply(parsed, state, { chatCompletionSource: streamingSource });
+                    }
+
+                    ToolManager.parseToolCalls(toolCalls, parsed, state.toolSignatures);
+
+                    yield { text, swipes: swipes, swipeStates: swipeStates, logprobs: parseChatCompletionLogprobs(parsed), toolCalls: toolCalls, state: state, cacheUsage: cacheUsage };
                 }
 
-                ToolManager.parseToolCalls(toolCalls, parsed, state.toolSignatures);
+                const hasOutput = hasVisibleStreamOutput({ text, swipes, toolCalls, images: state.images });
+                const canRetry = !hasOutput
+                    && type !== 'quiet'
+                    && !signal.aborted
+                    && finishReason !== 'length'
+                    && attempt < MAX_EMPTY_STREAM_RETRIES;
 
-                yield { text, swipes: swipes, swipeStates: swipeStates, logprobs: parseChatCompletionLogprobs(parsed), toolCalls: toolCalls, state: state, cacheUsage: cacheUsage };
+                if (canRetry) {
+                    continue;
+                }
+
+                if (!hasOutput && type !== 'quiet' && !signal.aborted) {
+                    const message = finishReason === 'length'
+                        ? t`The API returned an empty response: the output limit was reached before any reply text. Increase the response length and regenerate.`
+                        : t`The API returned an empty response: the model finished without writing a reply. This is usually a provider glitch; regenerate to try again.`;
+                    toastr.error(message, t`API returned an empty response`, { preventDuplicates: true });
+                    console.warn('[ST] Chat completion finished without visible output', { type, finishReason });
+                }
+
+                return;
             }
         };
     } else {
+        const response = await requestCompletion();
         const data = await response.json();
 
         checkQuotaError(data);
@@ -3489,20 +3542,14 @@ async function sendOpenAIRequest(type, messages, signal, { jsonSchema = null } =
             throw new Error(message);
         }
 
-        // Some providers return HTTP 200 with an empty/invalid choices array.
-        // Detect this early to avoid propagating a confusing "Error: OK" downstream.
-        const hasValidMessage = Array.isArray(data.choices)
-            && data.choices.length > 0
-            && (typeof data.choices[0].message?.content === 'string'
-                || typeof data.choices[0].text === 'string'
-                || typeof data.choices[0].delta?.content === 'string'
-                || typeof data.content === 'string'
-                || typeof data.text === 'string');
-        if (!hasValidMessage && type !== 'quiet') {
+        // Some providers return HTTP 200 with an empty/invalid choices array, or with an empty
+        // content field (e.g. the answer landed in reasoning_content). Detect this early instead
+        // of propagating a silent empty reply downstream.
+        if (!hasVisibleResponseOutput(data) && type !== 'quiet') {
             const message = data.error?.message || data.message || response.statusText || t`API returned an empty response`;
             toastr.error(message, t`API returned an empty response`);
             console.warn('Chat completion response had no valid message content', data);
-            throw new Error(message);
+            throw createReportedApiError(message);
         }
 
         if (type !== 'quiet') {
