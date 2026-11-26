@@ -2779,6 +2779,23 @@ textarea::placeholder {
     margin-bottom: 0;
 }
 
+#character_json_section {
+    margin-top: 10px;
+}
+
+#character_json_editor {
+    width: 100%;
+    min-height: 180px;
+    font-family: var(--monoFontFamily);
+    font-size: calc(var(--mainFontSize) * 0.85);
+    white-space: pre;
+    tab-size: 2;
+}
+
+#character_json_status {
+    color: var(--grey50);
+}
+
 #character_cross {
     position: absolute;
     right: 5px;

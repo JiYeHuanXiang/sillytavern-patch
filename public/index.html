@@ -6233,7 +6233,10 @@
                         <form id="form_create" action="javascript:void(null);" method="post" enctype="multipart/form-data">
                             <div id="avatar-and-name-block">
                                 <div id="name_div">
-                                    <input id="character_name_pole" name="ch_name" class="text_pole" data-i18n="[placeholder]Name this character" placeholder="Name this character" value="" autocomplete="off">
+                                    <div class="flex-container flexNoGap">
+                                        <input id="character_name_pole" name="ch_name" class="text_pole flex1" data-i18n="[placeholder]Name this character" placeholder="Name this character" value="" autocomplete="off">
+                                        <div id="character_name_edit" class="menu_button fa-solid fa-pen-to-square marginLeft5" title="Rename" data-i18n="[title]Rename" style="display: none;"></div>
+                                    </div>
                                     <div class="extension_token_counter">
                                         <span data-i18n="extension_token_counter">Tokens:</span> <span data-token-counter="character_name_pole" data-token-permanent="true">counting...</span>
                                     </div>
@@ -6855,6 +6858,22 @@
                     <span data-i18n="extension_token_counter">Tokens:</span> <span data-token-counter="mes_example_textarea">counting...</span>
                 </div>
                 <!-- TODO: Example chats handhold-editor concept: https://gist.github.com/Cohee1207/50da02a4001ac1adae9b440f9b8e1079 -->
+            </div>
+            <div id="character_json_section" class="inline-drawer" style="display: none;">
+                <div class="inline-drawer-toggle inline-drawer-header">
+                    <span data-i18n="Card JSON (Advanced)">Card JSON (Advanced)</span>
+                    <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down interactable"></div>
+                </div>
+                <div class="inline-drawer-content">
+                    <small data-i18n="character_json_editor_hint">Edit fields that the form does not cover, such as extensions, spec or other custom data. Fields covered by the form (name, description, world, etc.) are saved from the form and override same-named JSON values. alternate_greetings is applied from this JSON; omit the key to keep the current greetings. When a world info file is linked, character_book is regenerated from it and JSON edits to it are overwritten. Click Apply to save; formatting is optional.</small>
+                    <textarea id="character_json_editor" class="text_pole marginTop5" rows="12" spellcheck="false" placeholder="{}"></textarea>
+                    <div class="flex-container flexGap5 alignItemsCenter marginTop5">
+                        <div id="character_json_apply" class="menu_button" data-i18n="Apply JSON">Apply JSON</div>
+                        <div id="character_json_format" class="menu_button" data-i18n="Format JSON">Format JSON</div>
+                        <div id="character_json_reload" class="menu_button" data-i18n="Reload JSON">Reload JSON</div>
+                        <small id="character_json_status" class="text_muted"></small>
+                    </div>
+                </div>
             </div>
             <div id="character_popup_ok" class="menu_button" data-i18n="Save">Save</div>
         </div>

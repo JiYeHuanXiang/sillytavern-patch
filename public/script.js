@@ -10011,6 +10011,208 @@ export function select_rm_info(type, charId, previousCharId = null) {
     }
 }
 
+let characterJsonOriginal = '';
+
+/**
+ * Pretty-prints card JSON for the raw editor.
+ * @param {string} jsonData
+ * @returns {string}
+ */
+function formatCharacterJsonForEditor(jsonData) {
+    if (!jsonData || typeof jsonData !== 'string') {
+        return '';
+    }
+    try {
+        return JSON.stringify(JSON.parse(jsonData), null, 2);
+    } catch {
+        return jsonData;
+    }
+}
+
+/**
+ * Resets the raw JSON editor to the given card JSON.
+ * @param {string} jsonData
+ */
+function setCharacterJsonEditorValue(jsonData) {
+    characterJsonOriginal = typeof jsonData === 'string' ? jsonData : '';
+    $('#character_json_data').val(characterJsonOriginal);
+    $('#character_json_editor').val(formatCharacterJsonForEditor(characterJsonOriginal));
+    $('#character_json_status').text('');
+}
+
+/**
+ * Lists keys present in the current card JSON but missing from the edited JSON.
+ * @param {string} originalText
+ * @param {object} edited
+ * @returns {{ top: string[], data: string[] }}
+ */
+function getMissingCardJsonKeys(originalText, edited) {
+    let original;
+    try {
+        original = JSON.parse(originalText);
+    } catch {
+        return { top: [], data: [] };
+    }
+    if (!original || typeof original !== 'object' || Array.isArray(original)) {
+        return { top: [], data: [] };
+    }
+
+    // These fields are restored from the form or by the server on save.
+    const ignoredTopLevel = new Set([
+        'json_data', 'name', 'chat', 'create_date', 'avatar', 'spec', 'spec_version',
+        'description', 'personality', 'scenario', 'first_mes', 'mes_example',
+        'creatorcomment', 'talkativeness', 'fav', 'tags',
+    ]);
+    const top = Object.keys(original).filter(key => !ignoredTopLevel.has(key) && !(key in edited));
+
+    const ignoredData = new Set([
+        'name', 'description', 'personality', 'scenario', 'first_mes', 'mes_example',
+        'creator_notes', 'system_prompt', 'post_history_instructions', 'creator',
+        'character_version', 'tags', 'alternate_greetings', 'character_book',
+    ]);
+    let data = [];
+    if (original.data && typeof original.data === 'object' && !Array.isArray(original.data)) {
+        if (edited.data && typeof edited.data === 'object' && !Array.isArray(edited.data)) {
+            data = Object.keys(original.data).filter(key => !ignoredData.has(key) && !(key in edited.data));
+        } else {
+            data = Object.keys(original.data).filter(key => !ignoredData.has(key));
+        }
+    }
+
+    return { top, data };
+}
+
+/**
+ * Whether the raw JSON editor contains changes that were not applied yet.
+ * @returns {boolean}
+ */
+function hasUnsavedCharacterJson() {
+    if (menu_type === 'create') {
+        return false;
+    }
+
+    const current = String($('#character_json_editor').val() ?? '').trim();
+    const original = String(characterJsonOriginal ?? '').trim();
+    if (!current && !original) {
+        return false;
+    }
+
+    try {
+        return JSON.stringify(JSON.parse(current)) !== JSON.stringify(JSON.parse(original || '{}'));
+    } catch {
+        return true;
+    }
+}
+
+let isApplyingCharacterJson = false;
+
+/**
+ * Applies the raw JSON editor content, preventing overlapping applies.
+ * @returns {Promise<boolean>} True when the JSON was applied and saved.
+ */
+async function applyCharacterJsonEditor() {
+    if (isApplyingCharacterJson) {
+        return false;
+    }
+    isApplyingCharacterJson = true;
+    try {
+        return await applyCharacterJsonEditorInternal();
+    } finally {
+        isApplyingCharacterJson = false;
+    }
+}
+
+/**
+ * Applies the raw JSON editor content to the character form and saves.
+ * @returns {Promise<boolean>} True when the JSON was applied and saved.
+ */
+async function applyCharacterJsonEditorInternal() {
+    if (menu_type === 'create') {
+        toastr.info(t`Raw JSON editing is not available while creating a character.`);
+        return false;
+    }
+
+    const raw = String($('#character_json_editor').val() ?? '');
+    let parsed;
+    try {
+        parsed = JSON.parse(raw);
+    } catch (error) {
+        $('#character_json_status').text(t`Invalid JSON`);
+        toastr.error(`${t`Invalid JSON`}: ${error.message}`);
+        return false;
+    }
+
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        $('#character_json_status').text(t`Invalid JSON`);
+        toastr.error(t`Card JSON must be an object.`);
+        return false;
+    }
+
+    if (parsed.data !== undefined && (!parsed.data || typeof parsed.data !== 'object' || Array.isArray(parsed.data))) {
+        $('#character_json_status').text(t`Invalid JSON`);
+        toastr.error(t`Card JSON data must be an object.`);
+        return false;
+    }
+
+    delete parsed.json_data;
+
+    const chid = $('.open_alternate_greetings').data('chid');
+    const baselineJson = characters[chid]?.json_data ?? characterJsonOriginal;
+    const missingKeys = getMissingCardJsonKeys(baselineJson, parsed);
+    if (missingKeys.top.length || missingKeys.data.length) {
+        const confirmed = await Popup.show.confirm(
+            t`Replace Card JSON`,
+            t`<p>The edited JSON is missing some keys from the current card. Form-covered fields are restored from the form, but other missing fields will be removed.</p><p>Continue?</p>`,
+        );
+        if (!confirmed) {
+            $('#character_json_status').text(t`Not applied`);
+            return false;
+        }
+    }
+
+    const hasEmbeddedBook = parsed?.data?.character_book && typeof parsed.data.character_book === 'object';
+    const linkedWorld = String($('#character_world').val() ?? '');
+    if (hasEmbeddedBook && !linkedWorld) {
+        const confirmed = await Popup.show.confirm(
+            t`Embedded Character Book`,
+            t`<p>This card has an embedded character book but no linked world info file. Saving will clear the embedded book, just like the normal character editor does.</p><p>Link or import the card lore first if you want to keep it. Continue?</p>`,
+        );
+        if (!confirmed) {
+            $('#character_json_status').text(t`Not applied`);
+            return false;
+        }
+    }
+
+    // Alternate greetings are appended by the client from the in-memory card,
+    // not read from the form, so mirror the edited JSON into that array.
+    if (characters[chid]) {
+        if (!characters[chid].data || typeof characters[chid].data !== 'object' || Array.isArray(characters[chid].data)) {
+            characters[chid].data = {};
+        }
+        const greetings = parsed?.data?.alternate_greetings;
+        // Omit the key to keep the current greetings; use an empty array to clear them.
+        if (Array.isArray(greetings) || typeof greetings === 'string') {
+            characters[chid].data.alternate_greetings = Array.isArray(greetings)
+                ? greetings.filter(x => typeof x === 'string')
+                : greetings
+                    ? [greetings]
+                    : [];
+        }
+    }
+
+    const appliedJson = JSON.stringify(parsed);
+    $('#character_json_data').val(appliedJson);
+    if (characters[chid]) {
+        characters[chid].json_data = appliedJson;
+    }
+    characterJsonOriginal = appliedJson;
+    $('#character_json_editor').val(formatCharacterJsonForEditor(appliedJson));
+    $('#character_json_status').text(t`Applied`);
+    toastr.success(t`Card JSON applied. Saving...`);
+    await createOrEditCharacter();
+    return true;
+}
+
 /**
  * Selects the right menu for displaying the character editor.
  * @param {string} chid Character array index
@@ -10069,6 +10271,8 @@ export function select_selected_character(chid, { switchMenu = true } = {}) {
     $('#chat_import_avatar_url').val(characters[chid].avatar);
     $('#chat_import_character_name').val(characters[chid].name);
     $('#character_json_data').val(characters[chid].json_data);
+    setCharacterJsonEditorValue(characters[chid].json_data);
+    $('#character_json_section').show();
 
     updateFavButtonState(characters[chid].fav || characters[chid].fav == 'true');
 
@@ -10079,8 +10283,15 @@ export function select_selected_character(chid, { switchMenu = true } = {}) {
     setWorldInfoButtonClass(chid);
     checkEmbeddedWorld(chid);
 
-    $('#name_div').removeClass('displayBlock');
-    $('#name_div').addClass('displayNone');
+    $('#name_div').removeClass('displayNone');
+    $('#name_div').addClass('displayBlock');
+    $('#character_name_pole').prop('readonly', Boolean(selected_group));
+    if (selected_group) {
+        $('#character_name_pole').removeAttr('title');
+    } else {
+        $('#character_name_pole').attr('title', t`Type a new name, then click the pencil button to rename. The Save button does not rename.`);
+    }
+    $('#character_name_edit').toggle(!selected_group);
     $('#renameCharButton').css('display', '');
 
     $('#form_create').attr('actiontype', 'editcharacter');
@@ -10148,11 +10359,16 @@ function select_rm_create({ switchMenu = true } = {}) {
     $('#depth_prompt_role').val(create_save.depth_prompt_role);
     $('#mes_example_textarea').val(create_save.mes_example);
     $('#character_json_data').val('');
+    setCharacterJsonEditorValue('');
+    $('#character_json_section').hide();
     $('#avatar_div').css('display', 'flex');
     $('#avatar_load_preview').attr('src', default_avatar);
     $('#renameCharButton').css('display', 'none');
     $('#name_div').removeClass('displayNone');
     $('#name_div').addClass('displayBlock');
+    $('#character_name_pole').removeAttr('title');
+    $('#character_name_pole').prop('readonly', false);
+    $('#character_name_edit').hide();
     $('.open_alternate_greetings').data('chid', -1);
     $('#set_character_world').data('chid', -1);
     setWorldInfoButtonClass(undefined, !!create_save.world);
@@ -11053,6 +11269,13 @@ export async function createOrEditCharacter(e) {
     $('#rm_info_avatar').html('');
     const formData = new FormData(/** @type {HTMLFormElement} */($('#form_create').get(0)));
     formData.set('fav', String(fav_ch_checked));
+
+    // The name field is also used for inline rename. Saving the form must not
+    // change the card name without renaming the PNG file and chat folder, so
+    // keep the persisted name until the rename button applies it.
+    if (menu_type !== 'create' && this_chid !== undefined && characters[this_chid]) {
+        formData.set('ch_name', characters[this_chid].name);
+    }
     const isNewChat = e instanceof CustomEvent && e.type === 'newChat';
 
     const rawFile = formData.get('avatar');
@@ -12718,6 +12941,10 @@ jQuery(async function () {
 
     $('#advanced_div').on('click', function () {
         if (!is_advanced_char_open) {
+            if (menu_type !== 'create' && !hasUnsavedCharacterJson()) {
+                const chid = $('.open_alternate_greetings').data('chid');
+                setCharacterJsonEditorValue(characters[chid]?.json_data ?? characterJsonOriginal);
+            }
             is_advanced_char_open = true;
             $('#character_popup').css({ 'display': 'flex', 'opacity': 0.0 }).addClass('open');
             $('#character_popup').transition({
@@ -12731,6 +12958,71 @@ jQuery(async function () {
         }
     });
 
+    let suppressCharacterNameBlurHint = false;
+
+    $('#character_name_edit').on('pointerdown', function () {
+        suppressCharacterNameBlurHint = true;
+        setTimeout(() => { suppressCharacterNameBlurHint = false; }, 1000);
+    });
+
+    $('#character_name_edit').on('click', async function () {
+        const $button = $(this);
+        if ($button.data('busy') || isApplyingCharacterJson || menu_type === 'create' || this_chid === undefined || !characters[this_chid]) {
+            return;
+        }
+
+        const currentName = characters[this_chid].name;
+        const requestedName = String($('#character_name_pole').val() ?? '').trim();
+
+        if (!requestedName) {
+            toastr.warning(t`No character name provided.`, t`Rename Character`);
+            return;
+        }
+
+        if (requestedName === currentName) {
+            toastr.info(t`Same character name provided, so name did not change.`, t`Rename Character`);
+            return;
+        }
+
+        $button.data('busy', true);
+        try {
+            const renamed = await renameCharacter(requestedName);
+            if (!renamed && this_chid !== undefined && characters[this_chid]) {
+                $('#character_name_pole').val(characters[this_chid].name);
+            }
+        } finally {
+            suppressCharacterNameBlurHint = false;
+            $button.data('busy', false);
+        }
+    });
+
+    $('#character_json_apply').on('click', applyCharacterJsonEditor);
+
+    $('#character_json_format').on('click', function () {
+        try {
+            const parsed = JSON.parse(String($('#character_json_editor').val() ?? ''));
+            $('#character_json_editor').val(JSON.stringify(parsed, null, 2));
+            $('#character_json_status').text(t`Formatted`);
+        } catch (error) {
+            $('#character_json_status').text(t`Invalid JSON`);
+            toastr.error(`${t`Invalid JSON`}: ${error.message}`);
+        }
+    });
+
+    $('#character_json_reload').on('click', function () {
+        const chid = $('.open_alternate_greetings').data('chid');
+        const jsonData = characters[chid]?.json_data ?? characterJsonOriginal;
+        setCharacterJsonEditorValue(jsonData);
+        if (characters[chid]) {
+            characters[chid].json_data = jsonData;
+        }
+        $('#character_json_status').text(t`Reloaded`);
+    });
+
+    $('#character_json_editor').on('input', function () {
+        $('#character_json_status').text(t`Not applied`);
+    });
+
     $('#character_cross').on('click', function () {
         is_advanced_char_open = false;
         $('#character_popup').transition({
@@ -12741,7 +13033,13 @@ jQuery(async function () {
         setTimeout(function () { $('#character_popup').css('display', 'none'); }, animation_duration);
     });
 
-    $('#character_popup_ok').on('click', function () {
+    $('#character_popup_ok').on('click', async function () {
+        if (hasUnsavedCharacterJson()) {
+            const applied = await applyCharacterJsonEditor();
+            if (!applied) {
+                return;
+            }
+        }
         is_advanced_char_open = false;
         $('#character_popup').css('display', 'none');
     });
@@ -12823,6 +13121,29 @@ jQuery(async function () {
     $('#character_name_pole').on('input', function () {
         if (menu_type == 'create') {
             create_save.name = String($('#character_name_pole').val());
+        }
+    });
+
+    $('#character_name_pole').on('keydown', function (event) {
+        if (menu_type !== 'create' && event.key === 'Enter') {
+            event.preventDefault();
+            $(this).trigger('blur');
+        }
+    });
+
+    $('#character_name_pole').on('blur', function () {
+        if (suppressCharacterNameBlurHint) {
+            suppressCharacterNameBlurHint = false;
+            return;
+        }
+
+        if (menu_type === 'create' || selected_group || this_chid === undefined || !characters[this_chid]) {
+            return;
+        }
+
+        const typedName = String($(this).val() ?? '').trim();
+        if (typedName && typedName !== characters[this_chid].name) {
+            toastr.info(t`Name changes are applied with the pencil button, not Save.`, t`Rename Character`);
         }
     });
 
