@@ -6172,6 +6172,37 @@
                                         </span>
                                     </label>
                                 </div>
+                                <div id="director_settings" class="inline-drawer">
+                                    <div class="inline-drawer-toggle inline-drawer-header">
+                                        <span data-i18n="Director (OOC)">Director (OOC)</span>
+                                        <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down interactable"></div>
+                                    </div>
+                                    <div class="inline-drawer-content">
+                                        <div class="range-block">
+                                            <label for="director_enabled" class="checkbox_label">
+                                                <input id="director_enabled" type="checkbox" />
+                                                <span data-i18n="Enable director">Enable director</span>
+                                            </label>
+                                        </div>
+                                        <div class="range-block">
+                                            <label for="director_allow_group" class="checkbox_label">
+                                                <input id="director_allow_group" type="checkbox" />
+                                                <span data-i18n="Allow director in group chats">Allow director in group chats</span>
+                                            </label>
+                                        </div>
+                                        <div class="range-block">
+                                            <label for="director_name" data-i18n="Director name">Director name</label>
+                                            <input id="director_name" class="text_pole" type="text" maxlength="100" />
+                                        </div>
+                                        <div class="range-block">
+                                            <label for="director_guideline" data-i18n="Director guideline">Director guideline</label>
+                                            <textarea id="director_guideline" class="text_pole textarea_compact" rows="4" maxlength="2000"></textarea>
+                                        </div>
+                                        <small data-i18n="director_hint">
+                                            Use /director &lt;instruction&gt; to revise the last AI reply. The instruction is sent once and never saved in the chat. The first message belongs to the character card; edit it in the character editor.
+                                        </small>
+                                    </div>
+                                </div>
                             </div>
                         </div>
                     </div>

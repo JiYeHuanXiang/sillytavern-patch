@@ -260,6 +260,7 @@ import {
     updatePersonaConnectionsAvatarList,
     isPersonaPanelOpen,
 } from './scripts/personas.js';
+import { initDirector } from './scripts/director.js';
 import { getBackgrounds, initBackgrounds, loadBackgroundSettings, background_settings } from './scripts/backgrounds.js';
 import { loader } from './scripts/action-loader.js';
 import { BulkEditOverlay } from './scripts/BulkEditOverlay.js';
@@ -815,6 +816,7 @@ async function firstLoadInit() {
         initBackgrounds();
         initAuthorsNote();
         await initPersonas();
+        initDirector();
         await initSlashCommandAutoComplete();
         initMacroAutoComplete();
         initWorldInfo();
@@ -11472,8 +11474,11 @@ function formatSwipeCounter(current, total) {
  * @param {number} [params.forceMesId] The message id to swipe.
  * @param {number} [params.forceSwipeId] The target swipe_id. When out of range, it will be looped or clamped.
  * @param {number} [params.forceDuration] Overwrites the default swipe duration.
+ * @param {string} [params.quiet_prompt] A one-time system instruction for this swipe.
+ * @param {boolean} [params.quietToLoud] Whether to send the quiet prompt in foreground mode.
+ * @param {number} [params.force_chid] The character id to force for group generation.
  */
-export async function swipe(event, direction, { source, repeated, message = chat[chat.length - 1], forceMesId, forceSwipeId, forceDuration } = {}) {
+export async function swipe(event, direction, { source, repeated, message = chat[chat.length - 1], forceMesId, forceSwipeId, forceDuration, quiet_prompt = '', quietToLoud = false, force_chid = undefined } = {}) {
     if (chat.length === 0) {
         console.warn('Swipe was called on an empty chat.');
         return;
@@ -11852,7 +11857,7 @@ export async function swipe(event, direction, { source, repeated, message = chat
 
         if (run_generate && !is_send_press) {
             is_send_press = true;
-            generation = Generate('swipe');
+            generation = Generate('swipe', { quiet_prompt, quietToLoud, force_chid });
         }
 
         //Swipe in from the opposite side.

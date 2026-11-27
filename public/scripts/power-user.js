@@ -307,6 +307,13 @@ export const power_user = {
     persona_show_notifications: true,
     persona_sort_order: 'asc',
 
+    director: {
+        enabled: true,
+        name: 'Director',
+        guideline: '',
+        allow_in_group: false,
+    },
+
     custom_stopping_strings: '',
     custom_stopping_strings_macro: true,
     fuzzy_search: false,
