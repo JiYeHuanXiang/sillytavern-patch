@@ -4,8 +4,8 @@
 
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D20-green.svg)](https://nodejs.org/)
-[![Upstream](https://img.shields.io/badge/based%20on-SillyTavern%201.19.0-orange.svg)](https://github.com/SillyTavern/SillyTavern)
-[![Version](https://img.shields.io/badge/version-1.19.0--patch--3.1-brightgreen.svg)](CHANGELOG.md)
+[![Upstream](https://img.shields.io/badge/based%20on-SillyTavern%201.19.1-orange.svg)](https://github.com/SillyTavern/SillyTavern)
+[![Version](https://img.shields.io/badge/version-1.19.1--patch--4-brightgreen.svg)](CHANGELOG.md)
 
 基于 [SillyTavern](https://github.com/SillyTavern/SillyTavern) 的个人定制分支，针对**国内模型**与**大量角色卡**使用场景做了针对性改进。
 
