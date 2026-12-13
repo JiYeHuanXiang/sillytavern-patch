@@ -1895,6 +1895,19 @@ async function mergeCharacterUpdate(avatarPath, avatar, updateData, request, sho
     character = deepMerge(character, update);
     processUnsetSentinels(character, update);
 
+    // Legacy third-party cards may store tags as a comma-separated string and
+    // ship a character_book without the spec-required extensions object.
+    // Normalize both so metadata-only merges (e.g. toggling fav) pass the V2
+    // validator instead of failing with a misleading "spec" error.
+    if (typeof character?.data?.tags === 'string') {
+        character.data.tags = character.data.tags.split(/[,，]/).map(tag => tag.trim()).filter(Boolean);
+    }
+
+    const characterBook = character?.data?.character_book;
+    if (_.isPlainObject(characterBook) && !Object.hasOwn(characterBook, 'extensions')) {
+        characterBook.extensions = {};
+    }
+
     const validator = new TavernCardValidator(character);
     //Accept either V1 or V2.
     if (!validator.validate()) {
