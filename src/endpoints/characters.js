@@ -27,6 +27,7 @@ import { getChatInfo } from './chats.js';
 import { ByafParser } from '../byaf.js';
 import { CharXParser, persistCharXAssets } from '../charx.js';
 import { characterIndex } from './character-index.js';
+import { buildTargetAvatar, formatTimestamp, normalizeTargetFolder, planChatFileMerge } from '../character-move.js';
 import cacheBuster from '../middleware/cacheBuster.js';
 
 // With 100 MB limit it would take roughly 3000 characters to reach this limit
@@ -1286,6 +1287,412 @@ router.post('/rename', validateAvatarUrlMiddleware, async function (request, res
     } catch (err) {
         console.error(err);
         return response.sendStatus(500);
+    }
+});
+
+/**
+ * Resolves a relative path inside a root directory, rejecting escapes.
+ *
+ * @param {string} root Directory that must contain the result.
+ * @param {string} relativePath Relative path to resolve.
+ * @returns {string} Absolute path inside the root.
+ */
+function resolveInside(root, relativePath) {
+    const base = path.resolve(root);
+    const target = path.resolve(base, relativePath);
+
+    if (target !== base && !target.startsWith(`${base}${path.sep}`)) {
+        const error = new Error('Path escapes the allowed directory.');
+        error.statusCode = 403;
+        throw error;
+    }
+
+    return target;
+}
+
+/**
+ * Joins a directory with a plain file name (no separators allowed).
+ *
+ * @param {string} directory Directory.
+ * @param {string} fileName File name from readdir.
+ * @returns {string} Joined path.
+ */
+function joinInside(directory, fileName) {
+    if (path.basename(fileName) !== fileName) {
+        throw new Error('Invalid file name.');
+    }
+
+    return path.join(directory, fileName);
+}
+
+/**
+ * Moves a file, falling back to copy+unlink when the target is on another device.
+ *
+ * @param {string} from Source path.
+ * @param {string} to Target path.
+ */
+async function movePath(from, to) {
+    await fsPromises.mkdir(path.dirname(to), { recursive: true });
+
+    try {
+        await fsPromises.rename(from, to);
+    } catch (error) {
+        if (error.code === 'EXDEV') {
+            await fsPromises.copyFile(from, to);
+            await fsPromises.unlink(from);
+        } else {
+            throw error;
+        }
+    }
+}
+
+/**
+ * Removes empty directories from a path upwards, stopping at a root.
+ *
+ * @param {string} start Starting directory.
+ * @param {string} stopAt Root directory that must not be removed.
+ */
+function removeEmptyDirsUpTo(start, stopAt) {
+    const stop = path.resolve(stopAt);
+    let current = path.resolve(start);
+
+    while (current !== stop) {
+        const parent = path.dirname(current);
+        if (parent !== stop && !parent.startsWith(`${stop}${path.sep}`)) {
+            break;
+        }
+
+        try {
+            if (fs.readdirSync(current).length > 0) {
+                break;
+            }
+            fs.rmdirSync(current);
+        } catch {
+            break;
+        }
+
+        current = parent;
+    }
+}
+
+/**
+ * Moves a character's chat directory to a new avatar-relative path.
+ *
+ * Conflicting files keep the existing target file untouched and rename the
+ * incoming history with a readable suffix, so both chats remain available.
+ *
+ * @param {string} chatsRoot Absolute chats directory.
+ * @param {string} oldInternalName Old avatar path without `.png`.
+ * @param {string} newInternalName New avatar path without `.png`.
+ * @returns {Promise<{ moved: number, renamed: string[] }>} Move summary.
+ */
+async function mergeChatDirectory(chatsRoot, sourceDir, targetDir) {
+    const chatsBase = path.resolve(chatsRoot);
+
+    if (!sourceDir.startsWith(`${chatsBase}${path.sep}`) || !targetDir.startsWith(`${chatsBase}${path.sep}`)) {
+        const error = new Error('Chat directory is outside the chats root.');
+        error.statusCode = 403;
+        throw error;
+    }
+
+    if (!fs.existsSync(sourceDir)) {
+        return { moved: 0, renamed: [] };
+    }
+
+    const sourceEntries = await fsPromises.readdir(sourceDir, { withFileTypes: true });
+    if (sourceEntries.some(entry => entry.isDirectory())) {
+        const error = new Error('The source chat directory contains subdirectories.');
+        error.statusCode = 409;
+        throw error;
+    }
+
+    let targetFiles = [];
+    if (fs.existsSync(targetDir)) {
+        const targetEntries = await fsPromises.readdir(targetDir, { withFileTypes: true });
+        if (targetEntries.some(entry => entry.isDirectory())) {
+            const error = new Error('The target chat directory contains subdirectories.');
+            error.statusCode = 409;
+            throw error;
+        }
+        targetFiles = targetEntries.filter(entry => entry.isFile()).map(entry => entry.name);
+    }
+
+    const sourceFiles = sourceEntries.filter(entry => entry.isFile()).map(entry => entry.name);
+    const plan = planChatFileMerge(sourceFiles, targetFiles, formatTimestamp());
+
+    for (const file of plan.move) {
+        await movePath(joinInside(sourceDir, file), joinInside(targetDir, file));
+    }
+    for (const entry of plan.rename) {
+        await movePath(joinInside(sourceDir, entry.from), joinInside(targetDir, entry.to));
+    }
+
+    removeEmptyDirsUpTo(sourceDir, chatsBase);
+
+    return {
+        moved: plan.move.length + plan.rename.length,
+        renamed: plan.rename.map(entry => entry.to),
+    };
+}
+
+async function moveCharacterChats(chatsRoot, oldInternalName, newInternalName) {
+    const chatsBase = path.resolve(chatsRoot);
+    const oldChatDir = resolveInside(chatsBase, oldInternalName);
+    const newChatDir = resolveInside(chatsBase, newInternalName);
+
+    return mergeChatDirectory(chatsBase, oldChatDir, newChatDir);
+}
+
+/**
+ * Recursively finds chat directories that directly contain .jsonl files.
+ *
+ * @param {string} chatsRoot Absolute chats directory.
+ * @returns {string[]} Relative directory paths with forward slashes.
+ */
+function findChatDirectories(chatsRoot) {
+    const base = path.resolve(chatsRoot);
+    const result = [];
+
+    const walk = current => {
+        const entries = fs.readdirSync(current, { withFileTypes: true });
+        const relative = path.relative(base, current).split(path.sep).join('/');
+
+        if (relative && entries.some(entry => entry.isFile() && entry.name.endsWith('.jsonl'))) {
+            result.push(relative);
+        }
+
+        for (const entry of entries) {
+            if (entry.isDirectory()) {
+                walk(path.join(current, entry.name));
+            }
+        }
+    };
+
+    walk(base);
+    return result;
+}
+
+/**
+ * Collects orphan chat directories that can be merged into a character.
+ *
+ * A directory is a candidate when it does not belong to any current card path
+ * and its basename matches the target card's basename.
+ *
+ * @param {import('express').Request} request Express request with user directories.
+ * @param {string} avatarUrl Target character avatar.
+ * @returns {Promise<object>} Resync candidate report.
+ */
+async function collectResyncCandidates(request, avatarUrl) {
+    const charsRoot = path.resolve(request.user.directories.characters);
+    const chatsRoot = path.resolve(request.user.directories.chats);
+    const cardPath = resolveInside(charsRoot, avatarUrl);
+
+    if (!fs.existsSync(cardPath)) {
+        const error = new Error('Character card not found.');
+        error.statusCode = 404;
+        throw error;
+    }
+
+    const pngFiles = await findPngFilesRecursiveAsync(charsRoot);
+    const cardInternalSet = new Set(pngFiles.map(file => file.replace(/\.png$/i, '')));
+    const targetInternal = avatarUrl.replace(/\.png$/i, '');
+    const targetBase = path.posix.basename(targetInternal);
+    const sameBasenameCards = pngFiles.filter(file => path.posix.basename(file).replace(/\.png$/i, '') === targetBase);
+    const targetChatDir = resolveInside(chatsRoot, targetInternal);
+    const targetFiles = fs.existsSync(targetChatDir)
+        ? fs.readdirSync(targetChatDir, { withFileTypes: true }).filter(entry => entry.isFile()).map(entry => entry.name)
+        : [];
+    const candidates = [];
+
+    for (const directory of findChatDirectories(chatsRoot)) {
+        if (cardInternalSet.has(directory) || path.posix.basename(directory) !== targetBase) {
+            continue;
+        }
+
+        const sourceDir = resolveInside(chatsRoot, directory);
+        const entries = fs.readdirSync(sourceDir, { withFileTypes: true });
+        if (entries.some(entry => entry.isDirectory())) {
+            continue;
+        }
+
+        const files = entries.filter(entry => entry.isFile()).map(entry => entry.name);
+        if (!files.length) {
+            continue;
+        }
+
+        const plan = planChatFileMerge(files, targetFiles, formatTimestamp());
+        candidates.push({
+            directory,
+            files: files.length,
+            conflicts: plan.rename.map(entry => entry.to),
+        });
+    }
+
+    return { targetInternal, targetBase, candidates, sameBasenameCards };
+}
+
+router.post('/move', validateAvatarUrlMiddleware, async function (request, response) {
+    try {
+        if (!request.body || !request.body.avatar_url) {
+            return response.sendStatus(400);
+        }
+
+        const oldAvatar = String(request.body.avatar_url).replace(/\\/g, '/');
+        if (!oldAvatar.toLowerCase().endsWith('.png')) {
+            return response.status(400).json({ error: 'invalid_avatar' });
+        }
+
+        const { folder, error: folderError } = normalizeTargetFolder(request.body.target_folder);
+        if (folderError) {
+            return response.status(400).json({ error: 'invalid_target_folder' });
+        }
+
+        const newAvatar = buildTargetAvatar(oldAvatar, folder);
+        if (newAvatar === oldAvatar) {
+            return response.status(400).json({ error: 'same_folder' });
+        }
+
+        const charsRoot = path.resolve(request.user.directories.characters);
+        const chatsRoot = path.resolve(request.user.directories.chats);
+
+        let oldPath;
+        let newPath;
+        try {
+            oldPath = resolveInside(charsRoot, oldAvatar);
+            newPath = resolveInside(charsRoot, newAvatar);
+        } catch (error) {
+            return response.status(error.statusCode ?? 403).json({ error: 'invalid_path' });
+        }
+
+        if (!oldPath.startsWith(`${charsRoot}${path.sep}`) || !newPath.startsWith(`${charsRoot}${path.sep}`)) {
+            return response.sendStatus(403);
+        }
+        if (!fs.existsSync(oldPath)) {
+            return response.sendStatus(404);
+        }
+        if (fs.existsSync(newPath)) {
+            return response.status(409).json({ error: 'target_exists', avatar: newAvatar });
+        }
+
+        const oldInternalName = oldAvatar.replace(/\.png$/i, '');
+        const newInternalName = newAvatar.replace(/\.png$/i, '');
+
+        // Move chats first: if this step fails, the card is still at its old path
+        // and the request can be retried without losing the history.
+        let chatResult;
+        try {
+            chatResult = await moveCharacterChats(chatsRoot, oldInternalName, newInternalName);
+        } catch (error) {
+            if (error.statusCode) {
+                return response.status(error.statusCode).json({ error: 'chat_dir_conflict' });
+            }
+            throw error;
+        }
+
+        await movePath(oldPath, newPath);
+
+        invalidateDirListCache(charsRoot);
+        try {
+            invalidateThumbnail(request.user.directories, 'avatar', oldAvatar);
+        } catch (error) {
+            console.warn('Failed to invalidate avatar thumbnail after move:', error);
+        }
+
+        for (const key of memoryCache.keys()) {
+            if (key.startsWith(oldPath)) {
+                memoryCache.delete(key);
+                break;
+            }
+        }
+        if (useDiskCache) {
+            diskCache.syncQueue.add(request.user.profile.handle);
+        }
+        if (isShallowIndexActive()) {
+            characterIndex.delete(request.user.profile.handle, oldAvatar);
+        }
+
+        // The name-based asset folder (sprites/expressions/backgrounds) is not
+        // moved automatically: it can also be a directory that contains cards.
+        let assetFolder = null;
+        try {
+            const assetPath = resolveInside(charsRoot, oldInternalName);
+            if (assetPath.startsWith(`${charsRoot}${path.sep}`) && fs.existsSync(assetPath)) {
+                assetFolder = `${oldInternalName}/`;
+            }
+        } catch {
+            assetFolder = null;
+        }
+
+        return response.json({
+            avatar: newAvatar,
+            movedChats: chatResult.moved,
+            renamedChats: chatResult.renamed,
+            assetFolder,
+        });
+    } catch (error) {
+        console.error('Error moving character:', error);
+        return response.status(500).json({ error: 'move_failed' });
+    }
+});
+
+router.post('/resync-chats', validateAvatarUrlMiddleware, async function (request, response) {
+    try {
+        if (!request.body || !request.body.avatar_url) {
+            return response.sendStatus(400);
+        }
+
+        const avatarUrl = String(request.body.avatar_url).replace(/\\/g, '/');
+        if (!avatarUrl.toLowerCase().endsWith('.png')) {
+            return response.status(400).json({ error: 'invalid_avatar' });
+        }
+
+        const report = await collectResyncCandidates(request, avatarUrl);
+        const requestedDirectories = Array.isArray(request.body.directories)
+            ? request.body.directories.map(directory => String(directory))
+            : null;
+
+        if (request.body.dry_run === true || requestedDirectories === null) {
+            return response.json({
+                target: report.targetInternal,
+                candidates: report.candidates,
+                same_basename_cards: report.sameBasenameCards,
+            });
+        }
+
+        const allowed = new Map(report.candidates.map(candidate => [candidate.directory, candidate]));
+        for (const directory of requestedDirectories) {
+            if (!allowed.has(directory)) {
+                return response.status(409).json({ error: 'stale_candidate' });
+            }
+        }
+
+        const chatsRoot = path.resolve(request.user.directories.chats);
+        const targetChatDir = resolveInside(chatsRoot, report.targetInternal);
+        if (!targetChatDir.startsWith(`${chatsRoot}${path.sep}`)) {
+            return response.sendStatus(403);
+        }
+
+        let moved = 0;
+        const renamed = [];
+
+        for (const directory of requestedDirectories) {
+            const sourceDir = resolveInside(chatsRoot, directory);
+            if (!sourceDir.startsWith(`${chatsRoot}${path.sep}`)) {
+                return response.sendStatus(403);
+            }
+
+            const result = await mergeChatDirectory(chatsRoot, sourceDir, targetChatDir);
+            moved += result.moved;
+            renamed.push(...result.renamed);
+        }
+
+        return response.json({ moved, renamed });
+    } catch (error) {
+        if (error.statusCode) {
+            return response.status(error.statusCode).json({ error: 'resync_failed' });
+        }
+        console.error('Error resyncing character chats:', error);
+        return response.status(500).json({ error: 'resync_failed' });
     }
 });
 

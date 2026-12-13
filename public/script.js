@@ -8336,6 +8336,46 @@ export function setSendButtonState(value) {
 }
 
 /**
+ * Migrates avatar-keyed references after a character's avatar path changes.
+ *
+ * Shared by rename and move so both operations keep tags, lore, notes, the
+ * active character pointer and extension listeners in sync.
+ *
+ * @param {string} oldAvatar Previous avatar id.
+ * @param {string} newAvatar New avatar id.
+ * @returns {Promise<void>}
+ */
+async function migrateCharacterAvatarReferences(oldAvatar, newAvatar) {
+    const oldName = getCharaFilename(null, { manualAvatarKey: oldAvatar });
+    const newName = getCharaFilename(null, { manualAvatarKey: newAvatar });
+
+    // Tag list is keyed by the full avatar path.
+    renameTagKey(oldAvatar, newAvatar);
+
+    // Additional lore books and author's notes are keyed by the avatar stem.
+    const charLore = world_info.charLore?.find(x => x.name == oldName);
+    if (charLore) {
+        charLore.name = newName;
+        saveSettingsDebounced();
+    }
+
+    const charNote = extension_settings.note.chara?.find(x => x.name == oldName);
+    if (charNote) {
+        charNote.name = newName;
+        saveSettingsDebounced();
+    }
+
+    if (active_character === oldAvatar) {
+        active_character = newAvatar;
+        saveSettingsDebounced();
+    }
+
+    // Extensions (attachments, gallery, quick replies, welcome assistant)
+    // listen to this event and migrate their avatar-keyed stores.
+    await eventSource.emit(event_types.CHARACTER_RENAMED, oldAvatar, newAvatar);
+}
+
+/**
  * Renames the currently selected character, updating relevant references and optionally renaming past chats.
  *
  * If no name is provided, a popup prompts for a new name. If the new name matches the current name,
@@ -8386,34 +8426,7 @@ export async function renameCharacter(name = null, { silent = false, renameChats
             const data = await response.json();
             const newAvatar = data.avatar;
 
-            const oldName = getCharaFilename(null, { manualAvatarKey: oldAvatar });
-            const newName = getCharaFilename(null, { manualAvatarKey: newAvatar });
-
-            // Replace other auxiliary fields where was referenced by avatar key
-            // Tag List
-            renameTagKey(oldAvatar, newAvatar);
-
-            // Additional lore books
-            const charLore = world_info.charLore?.find(x => x.name == oldName);
-            if (charLore) {
-                charLore.name = newName;
-                saveSettingsDebounced();
-            }
-
-            // Char-bound Author's Notes
-            const charNote = extension_settings.note.chara?.find(x => x.name == oldName);
-            if (charNote) {
-                charNote.name = newName;
-                saveSettingsDebounced();
-            }
-
-            // Update active character, if the current one was the currently active one
-            if (active_character === oldAvatar) {
-                active_character = newAvatar;
-                saveSettingsDebounced();
-            }
-
-            await eventSource.emit(event_types.CHARACTER_RENAMED, oldAvatar, newAvatar);
+            await migrateCharacterAvatarReferences(oldAvatar, newAvatar);
 
             // Unload current character
             setCharacterId(undefined);
@@ -8475,6 +8488,211 @@ export async function renameCharacter(name = null, { silent = false, renameChats
     }
 
     return true;
+}
+
+/**
+ * Moves the selected character card to another folder, taking its chats with it.
+ *
+ * @returns {Promise<boolean>} True when the character was moved.
+ */
+export async function moveCharacterToFolder() {
+    if (menu_type === 'create' || selected_group || this_chid === undefined || !characters[this_chid]) {
+        toastr.warning(t`Select a character first.`, t`Move to Folder`);
+        return false;
+    }
+    if (isChatSaving) {
+        toastr.info(t`Chats are being saved. Try again in a moment.`, t`Move to Folder`);
+        return false;
+    }
+
+    const oldAvatar = characters[this_chid].avatar;
+    if (!oldAvatar || !oldAvatar.toLowerCase().endsWith('.png')) {
+        toastr.warning(t`This character has no valid avatar file.`, t`Move to Folder`);
+        return false;
+    }
+
+    const lastSlash = oldAvatar.lastIndexOf('/');
+    const currentFolder = lastSlash === -1 ? '' : oldAvatar.slice(0, lastSlash);
+
+    const input = await callGenericPopup(
+        `<h3>${t`Move to Folder`}</h3>
+        <p>${t`Leave empty to move to the characters root. Use / for nested folders.`}</p>
+        <p>${t`Chats will be moved together with the character card.`}</p>`,
+        POPUP_TYPE.INPUT,
+        currentFolder,
+    );
+
+    if (input === null || input === false) {
+        return false;
+    }
+
+    const targetFolder = String(input).trim().replace(/\\/g, '/').replace(/\/+/g, '/').replace(/^\/+|\/+$/g, '');
+    if (targetFolder === currentFolder) {
+        toastr.info(t`The character is already in this folder.`, t`Move to Folder`);
+        return false;
+    }
+
+    let serverMoved = false;
+
+    try {
+        await saveChatConditional();
+
+        const response = await fetch('/api/characters/move', {
+            method: 'POST',
+            headers: getRequestHeaders(),
+            body: JSON.stringify({ avatar_url: oldAvatar, target_folder: targetFolder }),
+        });
+        const data = await response.json().catch(() => ({}));
+
+        if (!response.ok) {
+            if (response.status === 409 && data.error === 'target_exists') {
+                toastr.error(t`The target folder already contains a character with the same file name.`, t`Move to Folder`);
+            } else if (response.status === 400 && data.error === 'invalid_target_folder') {
+                toastr.error(t`The target folder contains unsupported characters.`, t`Move to Folder`);
+            } else {
+                toastr.error(t`Could not move the character.`, t`Move to Folder`);
+            }
+            return false;
+        }
+
+        serverMoved = true;
+        const newAvatar = data.avatar;
+        const characterName = characters[this_chid].name;
+
+        await migrateCharacterAvatarReferences(oldAvatar, newAvatar);
+
+        setCharacterId(undefined);
+        const oldIdx = characters.findIndex(c => c?.avatar === oldAvatar);
+        if (oldIdx !== -1) {
+            characters.splice(oldIdx, 1);
+        }
+        await loadSingleCharacter(newAvatar, { printList: false });
+
+        const newChId = characters.findIndex(c => c.avatar === newAvatar);
+        if (newChId === -1) {
+            throw new Error('New character was not found after the move.');
+        }
+
+        await selectCharacterById(newChId);
+        await delay(1);
+
+        try {
+            await renameGroupMember(oldAvatar, newAvatar, characterName);
+        } catch (error) {
+            console.error('Failed to update group references after move:', error);
+        }
+
+        syncSubfolderTags();
+        await printCharacters(true);
+
+        if (data.assetFolder) {
+            toastr.warning(t`A same-named asset folder was detected and was not moved automatically. Move it manually if you use sprites or expressions.`, t`Move to Folder`);
+        }
+        toastr.success(t`Character moved! Chats are now stored in the new folder.`, t`Move to Folder`);
+        return true;
+    } catch (error) {
+        console.error('Failed to move character:', error);
+        if (serverMoved) {
+            toastr.error(t`Character moved, but the interface could not refresh. Reload the page.`, t`Move to Folder`);
+        } else {
+            toastr.error(t`Could not move the character.`, t`Move to Folder`);
+        }
+        return false;
+    }
+}
+
+/**
+ * Re-syncs orphaned chat directories that belong to the selected character.
+ *
+ * Shows a preview first, then merges the selected directories into the
+ * character's current chat directory. Conflicting files are renamed, never
+ * overwritten.
+ *
+ * @returns {Promise<boolean>} True when at least one chat file was merged.
+ */
+export async function resyncCharacterChats() {
+    if (menu_type === 'create' || selected_group || this_chid === undefined || !characters[this_chid]) {
+        toastr.warning(t`Select a character first.`, t`Resync Chats`);
+        return false;
+    }
+    if (isChatSaving) {
+        toastr.info(t`Chats are being saved. Try again in a moment.`, t`Resync Chats`);
+        return false;
+    }
+
+    const avatar = characters[this_chid].avatar;
+    if (!avatar) {
+        toastr.warning(t`This character has no valid avatar file.`, t`Resync Chats`);
+        return false;
+    }
+
+    try {
+        const previewResponse = await fetch('/api/characters/resync-chats', {
+            method: 'POST',
+            headers: getRequestHeaders(),
+            body: JSON.stringify({ avatar_url: avatar, dry_run: true }),
+        });
+        const preview = await previewResponse.json().catch(() => ({}));
+
+        if (!previewResponse.ok) {
+            toastr.error(t`Could not scan for old chats.`, t`Resync Chats`);
+            return false;
+        }
+
+        const candidates = Array.isArray(preview.candidates) ? preview.candidates : [];
+        if (candidates.length === 0) {
+            toastr.info(t`No orphaned chats were found for this character.`, t`Resync Chats`);
+            return false;
+        }
+
+        const escape = value => DOMPurify.sanitize(String(value));
+        const target = preview.target ?? '';
+        const rows = candidates.map(candidate => {
+            const conflictText = candidate.conflicts.length
+                ? `，${t`${candidate.conflicts.length} conflict(s) will be renamed`}`
+                : '';
+            return `<li><code>${escape(candidate.directory)}</code> → <code>${escape(target)}</code>（${t`${candidate.files} file(s)`}${conflictText}）</li>`;
+        }).join('');
+        const warning = Array.isArray(preview.same_basename_cards) && preview.same_basename_cards.length > 1
+            ? `<p><b>${t`Multiple characters share this file name. Make sure these chats belong to the selected character.`}</b></p>`
+            : '';
+        const confirmed = await Popup.show.confirm(
+            t`Resync Chats`,
+            `<p>${t`The following old chat directories will be merged into this character:`}</p>
+            <ul>${rows}</ul>
+            ${warning}
+            <p>${t`Existing files are never overwritten; conflicting incoming chats are renamed.`}</p>`,
+        ) == POPUP_RESULT.AFFIRMATIVE;
+
+        if (!confirmed) {
+            return false;
+        }
+
+        await saveChatConditional();
+
+        const applyResponse = await fetch('/api/characters/resync-chats', {
+            method: 'POST',
+            headers: getRequestHeaders(),
+            body: JSON.stringify({
+                avatar_url: avatar,
+                directories: candidates.map(candidate => candidate.directory),
+            }),
+        });
+        const result = await applyResponse.json().catch(() => ({}));
+
+        if (!applyResponse.ok) {
+            toastr.error(t`Could not resync chats.`, t`Resync Chats`);
+            return false;
+        }
+
+        await displayPastChats();
+        toastr.success(t`Resynced ${result.moved} file(s), renamed ${result.renamed?.length ?? 0} conflict(s).`, t`Resync Chats`);
+        return true;
+    } catch (error) {
+        console.error('Failed to resync character chats:', error);
+        toastr.error(t`Could not resync chats.`, t`Resync Chats`);
+        return false;
+    }
 }
 
 async function renamePastChats(oldAvatar, newAvatar, newName) {
@@ -10295,6 +10513,8 @@ export function select_selected_character(chid, { switchMenu = true } = {}) {
     }
     $('#character_name_edit').toggle(!selected_group);
     $('#renameCharButton').css('display', '');
+    $('#moveCharToFolderButton').css('display', '');
+    $('#resyncCharChatsButton').css('display', '');
 
     $('#form_create').attr('actiontype', 'editcharacter');
     $('.form_create_bottom_buttons_block .chat_lorebook_button').show();
@@ -10366,6 +10586,8 @@ function select_rm_create({ switchMenu = true } = {}) {
     $('#avatar_div').css('display', 'flex');
     $('#avatar_load_preview').attr('src', default_avatar);
     $('#renameCharButton').css('display', 'none');
+    $('#moveCharToFolderButton').css('display', 'none');
+    $('#resyncCharChatsButton').css('display', 'none');
     $('#name_div').removeClass('displayNone');
     $('#name_div').addClass('displayBlock');
     $('#character_name_pole').removeAttr('title');
@@ -14078,6 +14300,12 @@ jQuery(async function () {
                 break;
             case 'renameCharButton':
                 await renameCharacter();
+                break;
+            case 'moveCharToFolderButton':
+                await moveCharacterToFolder();
+                break;
+            case 'resyncCharChatsButton':
+                await resyncCharacterChats();
                 break;
             case 'import_character_info':
                 await importEmbeddedWorldInfo();

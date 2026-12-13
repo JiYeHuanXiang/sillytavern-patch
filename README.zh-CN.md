@@ -23,6 +23,7 @@
      思考模式的开关使用 {"thinking": {"type": "enabled/disabled"}}
      这是deepseek的格式，对于其他不使用该格式和未提供关闭方式的模型无效，如GPT仅提供了思考深度，即使设置为low 也无法关闭思考
 - **角色卡无限层级子目录**：角色卡文件夹支持任意层级子目录，方便组织与管理大量角色卡。
+- **移动角色卡时聊天跟随**：角色编辑「更多」菜单新增「移动到文件夹」。移动卡片时会一并迁移该角色的聊天目录；目标目录已有同名聊天时保留两边文件，并把搬入的旧聊天改名为「原名 (旧聊天 时间)」。在同一菜单中还有「重新同步聊天记录」，用于在资源管理器手动移动卡片后，把 `chats/` 下与当前角色同名的孤立聊天目录合并回来（先预览、不覆盖、冲突改名）。
 - **UI 文件夹目录浏览**：角色选择界面集成文件夹目录浏览，可直接在界面上按目录浏览与定位角色卡。
 - **并发角色卡扫描**：新增可配置并发数的角色卡列表扫描，角色卡数量巨大时加载显著提速。并发数根据 CPU 核数自动探测（≤4 核 → 8，>4 核 → 32，Android/Termux → 8），也可在 `config.yaml` 中手动指定。
 - **移动端世界书搜索**：角色、人格与聊天内 Lorebook / 世界书选择器在移动端替换为带关键词过滤的搜索界面，原生的全屏 `<select>` 选择器无法搜索，这在移动端极不友好。
@@ -121,6 +122,23 @@ docker compose up -d
 > 首次启动会自动在 `data/` 下创建用户数据目录（默认用户 `default-user`），角色卡放在 `data/default-user/characters/`，支持子目录。
 
 更完整的配置说明参见 [SillyTavern 官方文档](https://docs.sillytavern.app/)。
+
+### 修复历史遗留的聊天目录
+
+如果之前用文件管理器把角色卡移进子目录，旧聊天会留在原路径、对卡片不可见。内置维护脚本可以按文件名把孤立聊天目录重新挂回对应角色卡：
+
+```bash
+# 只读预览：列出映射、冲突改名和无法匹配的目录
+node scripts/repair-moved-character-chats.mjs --data data/default-user
+
+# 执行迁移：先逐文件备份并写 journal，再移动
+node scripts/repair-moved-character-chats.mjs --data data/default-user --apply
+
+# 需要时按 journal 回滚
+node scripts/repair-moved-character-chats.mjs --rollback data/default-user/_repair-backups/<时间戳>/journal.json
+```
+
+执行 `--apply` 前请关闭 SillyTavern，并先完整备份 `data/default-user`。目标目录已有同名聊天时不会覆盖任何文件，而是把搬入的旧聊天改名为 `原名 (旧聊天 <时间>).jsonl`，两边都能在聊天列表里识别。
 
 ---
 
