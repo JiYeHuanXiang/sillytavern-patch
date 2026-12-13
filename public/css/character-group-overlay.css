@@ -84,6 +84,23 @@
     color: var(--golden);
 }
 
+/* Star with a diagonal slash to distinguish "unfavorite" from "favorite" */
+#bulkUnfavoriteButton {
+    position: relative;
+}
+
+#bulkUnfavoriteButton::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 1.25em;
+    height: 2px;
+    background-color: currentColor;
+    transform: translate(-50%, -50%) rotate(-45deg);
+    pointer-events: none;
+}
+
 #bulk_tag_shadow_popup {
     backdrop-filter: blur(calc(var(--SmartThemeBlurStrength) * 2));
     -webkit-backdrop-filter: blur(calc(var(--SmartThemeBlurStrength) * 2));

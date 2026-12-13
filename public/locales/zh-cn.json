@@ -1200,6 +1200,8 @@
     "Toggle character grid view": "切换角色网格视图",
     "Bulk_edit_characters": "批量编辑角色",
     "Bulk select all characters": "批量选择所有角色",
+    "Bulk favorite characters": "批量收藏角色",
+    "Bulk unfavorite characters": "批量取消收藏角色",
     "Bulk delete characters": "批量删除角色",
     "Bulk export characters": "批量导出角色",
     "Export": "导出",

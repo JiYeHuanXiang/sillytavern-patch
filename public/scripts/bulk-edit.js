@@ -75,6 +75,22 @@ async function onDeleteButtonClick() {
 }
 
 /**
+ * Favorites all characters that have been selected via the bulk checkboxes.
+ */
+async function onFavoriteButtonClick() {
+    console.log('Favorite button clicked');
+    await characterGroupOverlay.handleContextMenuFavorite(true);
+}
+
+/**
+ * Unfavorites all characters that have been selected via the bulk checkboxes.
+ */
+async function onUnfavoriteButtonClick() {
+    console.log('Unfavorite button clicked');
+    await characterGroupOverlay.handleContextMenuFavorite(false);
+}
+
+/**
  * Exports all characters that have been selected via the bulk checkboxes.
  */
 async function onExportButtonClick() {
@@ -128,6 +144,8 @@ export function initBulkEdit() {
 
     $('#bulkEditButton').on('click', onEditButtonClick);
     $('#bulkSelectAllButton').on('click', onSelectAllButtonClick);
+    $('#bulkFavoriteButton').on('click', onFavoriteButtonClick);
+    $('#bulkUnfavoriteButton').on('click', onUnfavoriteButtonClick);
     $('#bulkDeleteButton').on('click', onDeleteButtonClick);
     $('#bulkExportButton').on('click', onExportButtonClick);
 

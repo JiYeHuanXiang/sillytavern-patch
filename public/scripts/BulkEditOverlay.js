@@ -67,11 +67,20 @@ class CharacterContextMenu {
      * and highlight it.
      *
      * @param {number} characterId
+     * @param {boolean} [fav] - Desired favorite state. Toggles when omitted.
      * @returns {Promise<void>}
      */
-    static favorite = async (characterId) => {
+    static favorite = async (characterId, fav = undefined) => {
         const character = CharacterContextMenu.#getCharacter(characterId);
-        const newFavState = !character.data.extensions.fav;
+        if (!character) return;
+
+        const currentFavState = Boolean(character.data.extensions.fav);
+        const newFavState = fav ?? !currentFavState;
+
+        // Don't send a request if the character is already in the desired state.
+        if (newFavState === currentFavState) {
+            return;
+        }
 
         const data = {
             name: character.name,
@@ -92,15 +101,16 @@ class CharacterContextMenu {
 
         if (!mergeResponse.ok) {
             mergeResponse.json().then(json => toastr.error(`Character not saved. Error: ${json.message}. Field: ${json.error}`));
-        } else {
-            // Sync the local character data so the list reflects the new fav state
-            // without requiring a full server reload.
-            character.data.extensions.fav = newFavState;
-            character.fav = newFavState;
+            return;
         }
 
+        // Sync the local character data so the list reflects the new fav state
+        // without requiring a full server reload.
+        character.data.extensions.fav = newFavState;
+        character.fav = newFavState;
+
         const element = document.getElementById(`CharID${characterId}`);
-        element.classList.toggle('is_fav');
+        element?.classList.toggle('is_fav', newFavState);
     };
 
     /**
@@ -198,7 +208,7 @@ class CharacterContextMenu {
      */
     constructor(characterGroupOverlay) {
         const contextMenuItems = [
-            { id: 'character_context_menu_favorite', callback: characterGroupOverlay.handleContextMenuFavorite },
+            { id: 'character_context_menu_favorite', callback: () => characterGroupOverlay.handleContextMenuFavorite() },
             { id: 'character_context_menu_duplicate', callback: characterGroupOverlay.handleContextMenuDuplicate },
             { id: 'character_context_menu_export', callback: characterGroupOverlay.handleContextMenuExport },
             { id: 'character_context_menu_delete', callback: characterGroupOverlay.handleContextMenuDelete },
@@ -817,13 +827,14 @@ class BulkEditOverlay {
     /**
      * Concurrently handle character favorite requests.
      *
+     * @param {boolean} [fav] - Desired favorite state. Toggles each character when omitted.
      * @returns {Promise<void>}
      */
-    handleContextMenuFavorite = async () => {
+    handleContextMenuFavorite = async (fav = undefined) => {
         const promises = [];
 
         for (const characterId of this.selectedCharacters) {
-            promises.push(CharacterContextMenu.favorite(characterId));
+            promises.push(CharacterContextMenu.favorite(characterId, fav));
         }
 
         await Promise.allSettled(promises);
