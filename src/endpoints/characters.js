@@ -1291,6 +1291,17 @@ router.post('/rename', validateAvatarUrlMiddleware, async function (request, res
 });
 
 /**
+ * Creates an Error carrying an HTTP status code.
+ *
+ * @param {string} message Error message.
+ * @param {number} statusCode HTTP status code.
+ * @returns {Error & { statusCode: number }} Error with status code.
+ */
+function httpError(message, statusCode) {
+    return Object.assign(new Error(message), { statusCode });
+}
+
+/**
  * Resolves a relative path inside a root directory, rejecting escapes.
  *
  * @param {string} root Directory that must contain the result.
@@ -1302,9 +1313,7 @@ function resolveInside(root, relativePath) {
     const target = path.resolve(base, relativePath);
 
     if (target !== base && !target.startsWith(`${base}${path.sep}`)) {
-        const error = new Error('Path escapes the allowed directory.');
-        error.statusCode = 403;
-        throw error;
+        throw httpError('Path escapes the allowed directory.', 403);
     }
 
     return target;
@@ -1382,17 +1391,15 @@ function removeEmptyDirsUpTo(start, stopAt) {
  * incoming history with a readable suffix, so both chats remain available.
  *
  * @param {string} chatsRoot Absolute chats directory.
- * @param {string} oldInternalName Old avatar path without `.png`.
- * @param {string} newInternalName New avatar path without `.png`.
+ * @param {string} sourceDir Old chat directory absolute path.
+ * @param {string} targetDir New chat directory absolute path.
  * @returns {Promise<{ moved: number, renamed: string[] }>} Move summary.
  */
 async function mergeChatDirectory(chatsRoot, sourceDir, targetDir) {
     const chatsBase = path.resolve(chatsRoot);
 
     if (!sourceDir.startsWith(`${chatsBase}${path.sep}`) || !targetDir.startsWith(`${chatsBase}${path.sep}`)) {
-        const error = new Error('Chat directory is outside the chats root.');
-        error.statusCode = 403;
-        throw error;
+        throw httpError('Chat directory is outside the chats root.', 403);
     }
 
     if (!fs.existsSync(sourceDir)) {
@@ -1401,18 +1408,14 @@ async function mergeChatDirectory(chatsRoot, sourceDir, targetDir) {
 
     const sourceEntries = await fsPromises.readdir(sourceDir, { withFileTypes: true });
     if (sourceEntries.some(entry => entry.isDirectory())) {
-        const error = new Error('The source chat directory contains subdirectories.');
-        error.statusCode = 409;
-        throw error;
+        throw httpError('The source chat directory contains subdirectories.', 409);
     }
 
     let targetFiles = [];
     if (fs.existsSync(targetDir)) {
         const targetEntries = await fsPromises.readdir(targetDir, { withFileTypes: true });
         if (targetEntries.some(entry => entry.isDirectory())) {
-            const error = new Error('The target chat directory contains subdirectories.');
-            error.statusCode = 409;
-            throw error;
+            throw httpError('The target chat directory contains subdirectories.', 409);
         }
         targetFiles = targetEntries.filter(entry => entry.isFile()).map(entry => entry.name);
     }
@@ -1488,9 +1491,7 @@ async function collectResyncCandidates(request, avatarUrl) {
     const cardPath = resolveInside(charsRoot, avatarUrl);
 
     if (!fs.existsSync(cardPath)) {
-        const error = new Error('Character card not found.');
-        error.statusCode = 404;
-        throw error;
+        throw httpError('Character card not found.', 404);
     }
 
     const pngFiles = await findPngFilesRecursiveAsync(charsRoot);
