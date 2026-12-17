@@ -1499,8 +1499,19 @@ export function isPathUnderParent(parentPath, childPath) {
 }
 
 /**
- * Recursively finds all .png files under a directory and returns their paths
- * relative to that directory, using forward slashes (e.g. ["char.png", "sub/char.png"]).
+ * Whether a file name is a supported character card file (.png or .json, case-insensitive).
+ * @param {string} name File name
+ * @returns {boolean}
+ */
+function isCharacterCardFileName(name) {
+    const lower = name.toLowerCase();
+    return lower.endsWith('.png') || lower.endsWith('.json');
+}
+
+/**
+ * Recursively finds all character card files (.png / .json) under a directory and
+ * returns their paths relative to that directory, using forward slashes
+ * (e.g. ["char.png", "sub/card.json"]).
  *
  * Intended for the character card directory, which this fork allows to contain nested
  * folders. This implementation deliberately avoids Node's
@@ -1510,12 +1521,12 @@ export function isPathUnderParent(parentPath, childPath) {
  *    frequently `DT_UNKNOWN` and returns false for every entry.
  *  - `dirent.parentPath` only exists on Node >= 18.17.
  *  - `{ recursive: true }` internally relies on the same `d_type` to decide recursion.
- * Instead we recurse manually and identify .png files purely by extension, with an
+ * Instead we recurse manually and identify card files purely by extension, with an
  * `fs.statSync` fallback to confirm a file (not a directory) when the type is unknown.
  *
  * @param {string} dirPath - Directory to scan
  * @param {Set<string>} [seen] - Internal cycle guard
- * @returns {string[]} Array of relative paths to .png files (forward slashes)
+ * @returns {string[]} Array of relative paths to card files (forward slashes)
  */
 export function findPngFilesRecursive(dirPath, seen = new Set()) {
     let entries;
@@ -1564,7 +1575,7 @@ export function findPngFilesRecursive(dirPath, seen = new Set()) {
             continue;
         }
 
-        if (isFile && entry.name.endsWith('.png')) {
+        if (isFile && isCharacterCardFileName(entry.name)) {
             result.push(entry.name);
         }
     }
@@ -1923,7 +1934,7 @@ async function readDirEntriesCached(dirPath) {
                 continue;
             }
         }
-        if (isDir || (isFile && entry.name.endsWith('.png'))) {
+        if (isDir || (isFile && isCharacterCardFileName(entry.name))) {
             entries.push({ name: entry.name, isFile, isDir });
         }
     }
@@ -1942,7 +1953,7 @@ async function readDirEntriesCached(dirPath) {
  *
  * @param {string} dirPath Directory to scan
  * @param {Set<string>} [seen] Internal cycle guard
- * @returns {Promise<string[]>} Array of relative paths to .png files (forward slashes)
+ * @returns {Promise<string[]>} Array of relative paths to card files (.png / .json, forward slashes)
  */
 export async function findPngFilesRecursiveAsync(dirPath, seen = new Set()) {
     return _findPngFilesRecursiveAsyncInner(dirPath, seen);
@@ -2001,7 +2012,7 @@ async function _findPngFilesRecursiveAsyncInner(dirPath, seen) {
             continue;
         }
 
-        if (entry.isFile && entry.name.endsWith('.png')) {
+        if (entry.isFile && isCharacterCardFileName(entry.name)) {
             result.push(entry.name);
         }
     }

@@ -8,6 +8,8 @@ import { sync as writeFileAtomicSync } from 'write-file-atomic';
 import { imageSize as sizeOf } from 'image-size';
 
 import { getConfigValue, invalidateFirefoxCache } from '../util.js';
+import { DEFAULT_AVATAR_PATH } from '../constants.js';
+import { serverDirectory } from '../server-directory.js';
 import { getThumbnailResolution, isAnimatedWebP, isAnimatedApng, thumbnailDimensions as dimensions } from './image-metadata.js';
 import { ResizeStrategy } from '@jimp/plugin-resize';
 
@@ -294,12 +296,17 @@ publicRouter.get('/', async function (request, response) {
             return response.sendFile(pathToOriginalFile);
         };
 
+        const fileExtension = path.extname(file).toLowerCase();
+        if (type === 'avatar' && fileExtension === '.json') {
+            // JSON character cards have no artwork; show the default avatar image.
+            return response.sendFile(path.join(serverDirectory, DEFAULT_AVATAR_PATH));
+        }
+
         if (!thumbnailsEnabled) {
             return serveOriginal();
         }
 
         const animatedEnabled = animated === 'true';
-        const fileExtension = path.extname(file).toLowerCase();
         const isAnimatedFormat = SKIPPED_EXTENSIONS.has(fileExtension);
 
         // Serve original for animated formats or GIFs

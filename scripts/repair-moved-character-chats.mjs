@@ -154,7 +154,7 @@ function toPosix(value) {
 }
 
 /**
- * Recursively lists PNG files under a directory.
+ * Recursively lists character card files (.png / .json) under a directory.
  *
  * @param {string} root Root directory.
  * @returns {string[]} Relative paths with forward slashes.
@@ -171,7 +171,7 @@ function walkPngFiles(root) {
             const fullPath = path.join(current, entry.name);
             if (entry.isDirectory()) {
                 walk(fullPath);
-            } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.png')) {
+            } else if (entry.isFile() && /\.(png|json)$/i.test(entry.name)) {
                 result.push(toPosix(path.relative(root, fullPath)));
             }
         }
@@ -317,7 +317,7 @@ export function analyzeData(dataDir, { timestamp = formatTimestamp() } = {}) {
     }
 
     const pngFiles = walkPngFiles(charsDir);
-    const cardRelSet = new Set(pngFiles.map(file => file.replace(/\.png$/i, '')));
+    const cardRelSet = new Set(pngFiles.map(file => file.replace(/\.(png|json)$/i, '')));
     const chatDirs = walkChatDirs(chatsDir);
     const orphanDirs = chatDirs.filter(dir => !cardRelSet.has(dir));
     const orphanBasenames = new Set(orphanDirs.map(dir => path.posix.basename(dir)));
@@ -325,7 +325,7 @@ export function analyzeData(dataDir, { timestamp = formatTimestamp() } = {}) {
     /** @type {Map<string, Array<{ rel: string, internal: string, abs: string }>>} */
     const candidatesByBasename = new Map();
     for (const rel of pngFiles) {
-        const basename = path.posix.basename(rel).replace(/\.png$/i, '');
+        const basename = path.posix.basename(rel).replace(/\.(png|json)$/i, '');
         if (!orphanBasenames.has(basename)) {
             continue;
         }
@@ -336,7 +336,7 @@ export function analyzeData(dataDir, { timestamp = formatTimestamp() } = {}) {
 
         candidatesByBasename.get(basename).push({
             rel,
-            internal: rel.replace(/\.png$/i, ''),
+            internal: rel.replace(/\.(png|json)$/i, ''),
             abs: path.join(charsDir, rel),
         });
     }

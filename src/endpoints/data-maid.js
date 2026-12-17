@@ -328,7 +328,7 @@ export class DataMaidService {
             const knownChatFolders = new Set();
             const characters = findPngFilesRecursive(this.directories.characters);
             for (const relPath of characters) {
-                knownChatFolders.add(relPath.replace('.png', ''));
+                knownChatFolders.add(relPath.replace(/\.(png|json)$/i, ''));
             }
             const chatFolders = await fs.promises.readdir(this.directories.chats, { withFileTypes: true });
             for (const folder of chatFolders) {

@@ -8506,7 +8506,7 @@ export async function moveCharacterToFolder() {
     }
 
     const oldAvatar = characters[this_chid].avatar;
-    if (!oldAvatar || !oldAvatar.toLowerCase().endsWith('.png')) {
+    if (!oldAvatar || !/\.(png|json)$/i.test(oldAvatar)) {
         toastr.warning(t`This character has no valid avatar file.`, t`Move to Folder`);
         return false;
     }
@@ -10137,7 +10137,7 @@ export function select_rm_info(type, charId, previousCharId = null) {
         return;
     }
     if (type !== 'group_create') {
-        var displayName = String(charId).replace('.png', '');
+        var displayName = String(charId).replace(/\.(png|json)$/i, '');
     }
 
     if (type === 'char_delete') {
@@ -12391,9 +12391,9 @@ async function importCharacter(file, { preserveFileName = '', importTags = false
             $('#character_search_bar').val('').trigger('input');
 
             if (exists) {
-                toastr.success(t`Character Replaced: ${String(data.file_name).replace('.png', '')}`);
+                toastr.success(t`Character Replaced: ${String(data.file_name).replace(/\.(png|json)$/i, '')}`);
             } else {
-                toastr.success(t`Character Created: ${String(data.file_name).replace('.png', '')}`);
+                toastr.success(t`Character Created: ${String(data.file_name).replace(/\.(png|json)$/i, '')}`);
             }
             if (importTags) {
                 await importCharactersTags([avatarFileName]);
@@ -13995,7 +13995,7 @@ jQuery(async function () {
         });
 
         if (response.ok) {
-            const filename = characters[this_chid].avatar.replace('.png', `.${format}`);
+            const filename = characters[this_chid].avatar.replace(/\.(png|json)$/i, `.${format}`);
             const blob = await response.blob();
             const a = document.createElement('a');
             a.href = URL.createObjectURL(blob);
@@ -14167,7 +14167,7 @@ jQuery(async function () {
         const thumbURL = $(this).children('img').attr('src');
         const charsPath = '/characters/';
         const targetAvatarImg = thumbURL.substring(thumbURL.lastIndexOf('=') + 1);
-        const charname = targetAvatarImg.replace('.png', '');
+        const charname = targetAvatarImg.replace(/\.(png|json)$/i, '');
         const isValidCharacter = characters.some(x => x.avatar === decodeURIComponent(targetAvatarImg));
 
         // Remove existing zoomed avatars for characters that are not the clicked character when moving UI is not enabled

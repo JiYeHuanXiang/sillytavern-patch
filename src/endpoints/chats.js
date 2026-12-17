@@ -585,7 +585,7 @@ export async function trySaveChat(chatData, filePath, skipIntegrityCheck = false
 router.post('/save', validateAvatarUrlMiddleware, async function (request, response) {
     try {
         const handle = request.user.profile.handle;
-        const cardName = String(request.body.avatar_url).replace('.png', '');
+        const cardName = String(request.body.avatar_url).replace(/\.(png|json)$/i, '');
         const chatData = request.body.chat;
         const chatFileName = `${String(request.body.file_name)}.jsonl`;
         const chatFilePath = path.join(request.user.directories.chats, cardName, sanitize(chatFileName));
@@ -685,7 +685,7 @@ router.post('/get', validateAvatarUrlMiddleware, function (request, response) {
     // keep the historical 200 + {} response on missing/error paths.
     const requireArray = request.get('X-Require-Chat-Array') === '1';
     try {
-        const dirName = String(request.body.avatar_url).replace('.png', '');
+        const dirName = String(request.body.avatar_url).replace(/\.(png|json)$/i, '');
         const directoryPath = path.join(request.user.directories.chats, dirName);
         if (!isPathUnderParent(request.user.directories.chats, directoryPath)) {
             return response.sendStatus(400);
@@ -723,7 +723,7 @@ router.post('/rename', validateAvatarUrlMiddleware, async function (request, res
 
         const pathToFolder = request.body.is_group
             ? request.user.directories.groupChats
-            : path.join(request.user.directories.chats, String(request.body.avatar_url).replace('.png', ''));
+            : path.join(request.user.directories.chats, String(request.body.avatar_url).replace(/\.(png|json)$/i, ''));
         if (!request.body.is_group && !isPathUnderParent(request.user.directories.chats, pathToFolder)) {
             return response.sendStatus(400);
         }
@@ -754,7 +754,7 @@ router.post('/delete', validateAvatarUrlMiddleware, function (request, response)
             request.body.chatfile += '.jsonl';
         }
 
-        const dirName = String(request.body.avatar_url).replace('.png', '');
+        const dirName = String(request.body.avatar_url).replace(/\.(png|json)$/i, '');
         const chatFileName = String(request.body.chatfile);
         const chatFilePath = path.join(request.user.directories.chats, dirName, sanitize(chatFileName));
         if (!isPathUnderParent(request.user.directories.chats, chatFilePath)) {
@@ -779,7 +779,7 @@ router.post('/export', validateAvatarUrlMiddleware, async function (request, res
     }
     const pathToFolder = request.body.is_group
         ? request.user.directories.groupChats
-        : path.join(request.user.directories.chats, String(request.body.avatar_url).replace('.png', ''));
+        : path.join(request.user.directories.chats, String(request.body.avatar_url).replace(/\.(png|json)$/i, ''));
     const filename = path.join(pathToFolder, sanitize(request.body.file));
     if (!request.body.is_group && !isPathUnderParent(request.user.directories.chats, filename)) {
         return response.sendStatus(400);
@@ -869,7 +869,7 @@ router.post('/import', validateAvatarUrlMiddleware, function (request, response)
     if (!request.body) return response.sendStatus(400);
 
     const format = request.body.file_type;
-    const avatarUrl = (request.body.avatar_url).replace('.png', '');
+    const avatarUrl = (request.body.avatar_url).replace(/\.(png|json)$/i, '');
     const characterName = sanitize(request.body.character_name) || 'Character';
     const userName = sanitize(request.body.user_name) || 'User';
     const fileNames = [];
@@ -1089,7 +1089,7 @@ router.post('/search', validateAvatarUrlMiddleware, async function (request, res
                 .filter(fileName => fs.existsSync(fileName));
         } else {
             // Regular character chat directory
-            const character_name = avatar_url.replace('.png', '');
+            const character_name = avatar_url.replace(/\.(png|json)$/i, '');
             const directoryPath = path.join(request.user.directories.chats, character_name);
 
             if (!fs.existsSync(directoryPath)) {
@@ -1169,7 +1169,7 @@ router.post('/recent', async function (request, response) {
             const pngFiles = findPngFilesRecursive(request.user.directories.characters);
 
             for (const pngFile of pngFiles) {
-                const chatsDirectory = pngFile.replace('.png', '');
+                const chatsDirectory = pngFile.replace(/\.(png|json)$/i, '');
                 const pathToChats = path.join(request.user.directories.chats, chatsDirectory);
                 if (!fs.existsSync(pathToChats)) {
                     continue;

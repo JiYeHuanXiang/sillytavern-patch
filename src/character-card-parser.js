@@ -304,6 +304,9 @@ export const parse = async (cardUrl, format) => {
             const buffer = fs.readFileSync(cardUrl);
             return read(buffer);
         }
+        case 'json': {
+            return fs.readFileSync(cardUrl, 'utf8');
+        }
     }
 
     throw new Error('Unsupported format');

@@ -15,6 +15,7 @@ import storage from 'node-persist';
 import archiver from 'archiver';
 
 import { AVATAR_WIDTH, AVATAR_HEIGHT, DEFAULT_AVATAR_PATH } from '../constants.js';
+import { serverDirectory } from '../server-directory.js';
 import { default as validateAvatarUrlMiddleware, getFileNameValidationFunction, forbiddenRegExp, isPathSafe } from '../middleware/validateFileName.js';
 import { deepMerge, humanizedDateTime, tryParse, MemoryLimitedMap, getConfigValue, mutateJsonString, clientRelativePath, getUniqueName, getArrayBufferSlice, sanitizeSafeCharacterReplacements, findPngFilesRecursiveAsync, invalidateDirListCache } from '../util.js';
 import { TavernCardValidator } from '../validator/TavernCardValidator.js';
@@ -29,6 +30,8 @@ import { CharXParser, persistCharXAssets } from '../charx.js';
 import { characterIndex } from './character-index.js';
 import { buildTargetAvatar, formatTimestamp, normalizeTargetFolder, planChatFileMerge } from '../character-move.js';
 import cacheBuster from '../middleware/cacheBuster.js';
+
+const DEFAULT_AVATAR_FILE = path.join(serverDirectory, DEFAULT_AVATAR_PATH);
 
 // With 100 MB limit it would take roughly 3000 characters to reach this limit
 const memoryCacheCapacity = getConfigValue('performance.memoryCacheCapacity', '100mb');
@@ -231,9 +234,18 @@ function getCacheKey(inputFile, stat) {
 }
 
 /**
- * Reads the character card from the specified image file.
- * @param {string} inputFile - Path to the image file
- * @param {string} [inputFormat='png'] - 'png'
+ * Whether a character card file path uses the JSON container format.
+ * @param {string} filePath File path or name
+ * @returns {boolean}
+ */
+function isJsonCharacterFile(filePath) {
+    return path.extname(String(filePath)).toLowerCase() === '.json';
+}
+
+/**
+ * Reads the character card from the specified card file.
+ * @param {string} inputFile - Path to the character card file (PNG or JSON)
+ * @param {string} [inputFormat='png'] - Format hint; '.json' paths are auto-detected
  * @param {fs.Stats} [stat] - Precomputed fs.Stats, to skip the stat inside getCacheKey
  * @returns {Promise<string | undefined>} - Character card data
  */
@@ -254,7 +266,8 @@ async function readCharacterData(inputFile, inputFormat = 'png', stat) {
         }
     }
 
-    const result = await parse(inputFile, inputFormat);
+    const format = typeof inputFile === 'string' && isJsonCharacterFile(inputFile) ? 'json' : inputFormat;
+    const result = await parse(inputFile, format);
     !isAndroid && memoryCache.set(cacheKey, result);
     if (useDiskCache) {
         try {
@@ -271,7 +284,7 @@ async function readCharacterData(inputFile, inputFormat = 'png', stat) {
  * Writes the character card to the specified image file.
  * @param {string|Buffer} inputFile - Path to the image file or image buffer
  * @param {string} data - Character card data
- * @param {string} outputFile - Target image file name
+ * @param {string} outputFile - Target character card file name (with or without a .png/.json extension)
  * @param {import('express').Request} request - Express request obejct
  * @param {Crop|undefined} crop - Crop parameters
  * @returns {Promise<boolean>} - True if the operation was successful
@@ -292,49 +305,55 @@ async function writeCharacterData(inputFile, data, outputFile, request, crop = u
             diskCache.syncQueue.add(request.user.profile.handle);
         }
 
-        let inputImage;
+        const outputFileName = /\.(png|json)$/i.test(outputFile) ? outputFile : `${outputFile}.png`;
+        const outputImagePath = path.join(request.user.directories.characters, outputFileName);
 
-        // Fast path: when no crop/resize is needed, skip the expensive Jimp decode+reencode
-        // and read the raw PNG buffer directly. This avoids the CPU-heavy WASM PNG codec for
-        // pure-text edits (edit-attribute, fav toggle, merge, rename, etc.).
-        const needsImageProcessing = crop !== undefined || Buffer.isBuffer(inputFile);
-
-        if (!needsImageProcessing && typeof inputFile === 'string') {
-            try {
-                inputImage = await fsPromises.readFile(inputFile);
-            } catch (readErr) {
-                console.warn(`Failed to read image: ${inputFile}. Using a fallback image.`, readErr);
-                inputImage = await fsPromises.readFile(DEFAULT_AVATAR_PATH);
-            }
+        if (isJsonCharacterFile(outputFileName)) {
+            // JSON character cards are plain JSON files; write the card data directly.
+            await writeFileAtomic(outputImagePath, Buffer.from(data, 'utf8'));
         } else {
-            /**
-             * Read the image, resize, and save it as a PNG into the buffer.
-             * @returns {Promise<Buffer>} Image buffer
-             */
-            async function getInputImage() {
-                try {
-                    if (Buffer.isBuffer(inputFile)) {
-                        return await parseImageBuffer(inputFile, crop);
-                    }
+            let inputImage;
 
-                    return await tryReadImage(inputFile, crop);
-                } catch (error) {
-                    const message = Buffer.isBuffer(inputFile) ? 'Failed to read image buffer.' : `Failed to read image: ${inputFile}.`;
-                    console.warn(message, 'Using a fallback image.', error);
-                    return await fs.promises.readFile(DEFAULT_AVATAR_PATH);
+            // Fast path: when no crop/resize is needed, skip the expensive Jimp decode+reencode
+            // and read the raw PNG buffer directly. This avoids the CPU-heavy WASM PNG codec for
+            // pure-text edits (edit-attribute, fav toggle, merge, rename, etc.).
+            const needsImageProcessing = crop !== undefined || Buffer.isBuffer(inputFile);
+
+            if (!needsImageProcessing && typeof inputFile === 'string') {
+                try {
+                    inputImage = await fsPromises.readFile(inputFile);
+                } catch (readErr) {
+                    console.warn(`Failed to read image: ${inputFile}. Using a fallback image.`, readErr);
+                    inputImage = await fsPromises.readFile(DEFAULT_AVATAR_PATH);
                 }
+            } else {
+                /**
+                 * Read the image, resize, and save it as a PNG into the buffer.
+                 * @returns {Promise<Buffer>} Image buffer
+                 */
+                async function getInputImage() {
+                    try {
+                        if (Buffer.isBuffer(inputFile)) {
+                            return await parseImageBuffer(inputFile, crop);
+                        }
+
+                        return await tryReadImage(inputFile, crop);
+                    } catch (error) {
+                        const message = Buffer.isBuffer(inputFile) ? 'Failed to read image buffer.' : `Failed to read image: ${inputFile}.`;
+                        console.warn(message, 'Using a fallback image.', error);
+                        return await fs.promises.readFile(DEFAULT_AVATAR_PATH);
+                    }
+                }
+
+                inputImage = await getInputImage();
             }
 
-            inputImage = await getInputImage();
+            // Get the chunks — use writeInPlace for fast chunk-level replacement
+            // (skips copying all IDAT data), fall back to write() internally on
+            // unexpected buffer structure.
+            const outputImage = writeInPlace(inputImage, data);
+            await writeFileAtomic(outputImagePath, outputImage);
         }
-
-        // Get the chunks — use writeInPlace for fast chunk-level replacement
-        // (skips copying all IDAT data), fall back to write() internally on
-        // unexpected buffer structure.
-        const outputImage = writeInPlace(inputImage, data);
-        const outputImagePath = path.join(request.user.directories.characters, `${outputFile}.png`);
-
-        await writeFileAtomic(outputImagePath, outputImage);
 
         // Drop the cached directory listing so a subsequent /api/characters/all
         // scan reflects this write. Subdirectory writes don't bump the parent
@@ -346,7 +365,7 @@ async function writeCharacterData(inputFile, data, outputFile, request, crop = u
         // eventually reflects the new fingerprint (a stale fingerprint left behind would be cleared
         // by prune() on the next /all, but marking avoids an extra prune cycle).
         if (isShallowIndexActive()) {
-            const relPath = `${outputFile}.png`;
+            const relPath = outputFileName.replace(/\\/g, '/');
             characterIndex.delete(request.user.profile.handle, relPath);
             // markDirty already called by delete(); debounced async flush will persist.
         }
@@ -521,7 +540,7 @@ const processCharacter = async (item, directories, { shallow, charStat }) => {
         const stat = charStat ?? fs.statSync(path.join(directories.characters, item));
         character.date_added = stat.ctimeMs;
         character.create_date = jsonObject.create_date || new Date(Math.round(stat.ctimeMs)).toISOString();
-        const chatsDirectory = path.join(directories.chats, item.replace('.png', ''));
+        const chatsDirectory = path.join(directories.chats, item.replace(/\.(png|json)$/i, ''));
 
         const { chatSize, dateLastChat } = await calculateChatSizeAsync(chatsDirectory);
         character.chat_size = chatSize;
@@ -579,7 +598,7 @@ const processCharacterList = async (pngFiles, directories, handle) => {
             return null;
         }
         const pngStat = { mtimeMs: stat.mtimeMs, size: stat.size, ctimeMs: stat.ctimeMs };
-        const chatsDirectory = path.join(directories.chats, item.replace('.png', ''));
+        const chatsDirectory = path.join(directories.chats, item.replace(/\.(png|json)$/i, ''));
 
         let chatDirMtime;
         try {
@@ -1241,11 +1260,14 @@ router.post('/rename', validateAvatarUrlMiddleware, async function (request, res
 
     const oldAvatarName = request.body.avatar_url;
     const newName = sanitize(request.body.new_name);
-    const oldInternalName = oldAvatarName.replace('.png', '');
+    const oldInternalName = oldAvatarName.replace(/\.(png|json)$/i, '');
     const newInternalName = getPngName(newName, request.user.directories);
-    const newAvatarName = `${newInternalName}.png`;
+    const newAvatarName = `${newInternalName}${isJsonCharacterFile(oldAvatarName) ? '.json' : '.png'}`;
 
-    const oldAvatarPath = path.join(request.user.directories.characters, oldAvatarName);
+    const charactersRoot = path.resolve(request.user.directories.characters);
+    const oldAvatarPath = resolveInside(charactersRoot, oldAvatarName);
+    const newAvatarPath = resolveInside(charactersRoot, newAvatarName);
+    const newOutputFile = path.relative(charactersRoot, newAvatarPath);
 
     const oldChatsPath = path.join(request.user.directories.chats, oldInternalName);
     const newChatsPath = path.join(request.user.directories.chats, newInternalName);
@@ -1260,8 +1282,8 @@ router.post('/rename', validateAvatarUrlMiddleware, async function (request, res
         _.set(oldData, 'name', newName);
         const newData = JSON.stringify(oldData);
 
-        // Write data to new location
-        await writeCharacterData(oldAvatarPath, newData, newInternalName, request);
+        // Write data to new location, preserving the card container format.
+        await writeCharacterData(oldAvatarPath, newData, newOutputFile, request);
 
         // Rename chats folder
         if (fs.existsSync(oldChatsPath) && !fs.existsSync(newChatsPath)) {
@@ -1286,7 +1308,7 @@ router.post('/rename', validateAvatarUrlMiddleware, async function (request, res
         return response.send({ avatar: newAvatarName });
     } catch (err) {
         console.error(err);
-        return response.sendStatus(500);
+        return response.sendStatus(err.statusCode ?? 500);
     }
 });
 
@@ -1495,10 +1517,10 @@ async function collectResyncCandidates(request, avatarUrl) {
     }
 
     const pngFiles = await findPngFilesRecursiveAsync(charsRoot);
-    const cardInternalSet = new Set(pngFiles.map(file => file.replace(/\.png$/i, '')));
-    const targetInternal = avatarUrl.replace(/\.png$/i, '');
+    const cardInternalSet = new Set(pngFiles.map(file => file.replace(/\.(png|json)$/i, '')));
+    const targetInternal = avatarUrl.replace(/\.(png|json)$/i, '');
     const targetBase = path.posix.basename(targetInternal);
-    const sameBasenameCards = pngFiles.filter(file => path.posix.basename(file).replace(/\.png$/i, '') === targetBase);
+    const sameBasenameCards = pngFiles.filter(file => path.posix.basename(file).replace(/\.(png|json)$/i, '') === targetBase);
     const targetChatDir = resolveInside(chatsRoot, targetInternal);
     const targetFiles = fs.existsSync(targetChatDir)
         ? fs.readdirSync(targetChatDir, { withFileTypes: true }).filter(entry => entry.isFile()).map(entry => entry.name)
@@ -1539,7 +1561,7 @@ router.post('/move', validateAvatarUrlMiddleware, async function (request, respo
         }
 
         const oldAvatar = String(request.body.avatar_url).replace(/\\/g, '/');
-        if (!oldAvatar.toLowerCase().endsWith('.png')) {
+        if (!/\.(png|json)$/i.test(oldAvatar)) {
             return response.status(400).json({ error: 'invalid_avatar' });
         }
 
@@ -1575,8 +1597,8 @@ router.post('/move', validateAvatarUrlMiddleware, async function (request, respo
             return response.status(409).json({ error: 'target_exists', avatar: newAvatar });
         }
 
-        const oldInternalName = oldAvatar.replace(/\.png$/i, '');
-        const newInternalName = newAvatar.replace(/\.png$/i, '');
+        const oldInternalName = oldAvatar.replace(/\.(png|json)$/i, '');
+        const newInternalName = newAvatar.replace(/\.(png|json)$/i, '');
 
         // Move chats first: if this step fails, the card is still at its old path
         // and the request can be retried without losing the history.
@@ -1643,7 +1665,7 @@ router.post('/resync-chats', validateAvatarUrlMiddleware, async function (reques
         }
 
         const avatarUrl = String(request.body.avatar_url).replace(/\\/g, '/');
-        if (!avatarUrl.toLowerCase().endsWith('.png')) {
+        if (!/\.(png|json)$/i.test(avatarUrl)) {
             return response.status(400).json({ error: 'invalid_avatar' });
         }
 
@@ -1714,22 +1736,24 @@ router.post('/edit', validateAvatarUrlMiddleware, async function (request, respo
     char.chat = request.body.chat;
     char.create_date = request.body.create_date;
     char = JSON.stringify(char);
-    let targetFile = (request.body.avatar_url).replace('.png', '');
 
     try {
+        const charactersRoot = path.resolve(request.user.directories.characters);
+        const avatarPath = resolveInside(charactersRoot, request.body.avatar_url);
+        const outputFile = path.relative(charactersRoot, avatarPath);
+
         if (!request.file) {
-            const avatarPath = path.join(request.user.directories.characters, request.body.avatar_url);
             // Editing must not resurrect a card whose avatar was deleted. The
             // fallback image in writeCharacterData is for imports, not edits.
             if (!fs.existsSync(avatarPath)) {
                 return response.sendStatus(404);
             }
-            await writeCharacterData(avatarPath, char, targetFile, request);
+            await writeCharacterData(avatarPath, char, outputFile, request);
         } else {
             const crop = tryParse(request.query.crop);
             const newAvatarPath = path.join(request.file.destination, request.file.filename);
             invalidateThumbnail(request.user.directories, 'avatar', request.body.avatar_url);
-            await writeCharacterData(newAvatarPath, char, targetFile, request, crop);
+            await writeCharacterData(newAvatarPath, char, outputFile, request, crop);
             await fsPromises.unlink(newAvatarPath);
 
             // Bust cache to reload the new avatar
@@ -1757,7 +1781,8 @@ router.post('/edit-avatar', validateAvatarUrlMiddleware, async function (request
         if (!fs.existsSync(uploadPath)) {
             return response.status(400).send('Error: uploaded file does not exist');
         }
-        const characterPath = path.join(request.user.directories.characters, request.body.avatar_url);
+        const charactersRoot = path.resolve(request.user.directories.characters);
+        const characterPath = resolveInside(charactersRoot, request.body.avatar_url);
         if (!fs.existsSync(characterPath)) {
             return response.status(400).send('Error: character file does not exist');
         }
@@ -1767,8 +1792,8 @@ router.post('/edit-avatar', validateAvatarUrlMiddleware, async function (request
         }
 
         const crop = tryParse(request.query.crop);
-        const fileName = request.body.avatar_url.replace('.png', '');
-        await writeCharacterData(uploadPath, data, fileName, request, crop);
+        const outputFile = path.relative(charactersRoot, characterPath);
+        await writeCharacterData(uploadPath, data, outputFile, request, crop);
 
         // Remove uploaded temp file
         await fsPromises.unlink(uploadPath);
@@ -1812,7 +1837,9 @@ router.post('/edit-attribute', validateAvatarUrlMiddleware, async function (requ
     }
 
     try {
-        const avatarPath = path.join(request.user.directories.characters, request.body.avatar_url);
+        const charactersRoot = path.resolve(request.user.directories.characters);
+        const avatarPath = resolveInside(charactersRoot, request.body.avatar_url);
+        const outputFile = path.relative(charactersRoot, avatarPath);
         const charJSON = await readCharacterData(avatarPath);
         if (typeof charJSON !== 'string') throw new Error('Failed to read character file');
 
@@ -1826,8 +1853,7 @@ router.post('/edit-attribute', validateAvatarUrlMiddleware, async function (requ
         char[request.body.field] = request.body.value;
         char.data[request.body.field] = request.body.value;
         let newCharJSON = JSON.stringify(char);
-        const targetFile = (request.body.avatar_url).replace('.png', '');
-        await writeCharacterData(avatarPath, newCharJSON, targetFile, request);
+        await writeCharacterData(avatarPath, newCharJSON, outputFile, request);
         return response.sendStatus(200);
     } catch (err) {
         console.error('An error occurred, character edit invalidated.', err);
@@ -1878,6 +1904,9 @@ function processUnsetSentinels(target, source) {
  * @returns {Promise<{ok: boolean, error?: string, skipped?: boolean}>} Result of the merge operation, including any validation error
  */
 async function mergeCharacterUpdate(avatarPath, avatar, updateData, request, shouldSkip = null) {
+    const charactersRoot = path.resolve(request.user.directories.characters);
+    avatarPath = resolveInside(charactersRoot, avatarPath);
+    const outputFile = path.relative(charactersRoot, avatarPath);
     const pngStringData = await readCharacterData(avatarPath);
     if (!pngStringData) {
         return { ok: false, error: 'Invalid character file' };
@@ -1915,8 +1944,7 @@ async function mergeCharacterUpdate(avatarPath, avatar, updateData, request, sho
         return { ok: false, error: validator.lastValidationError ?? 'Validation failed' };
     }
 
-    const targetImg = avatar.replace('.png', '');
-    await writeCharacterData(avatarPath, JSON.stringify(character), targetImg, request);
+    await writeCharacterData(avatarPath, JSON.stringify(character), outputFile, request);
     return { ok: true };
 }
 
@@ -1956,7 +1984,7 @@ router.post('/merge-attributes', getFileNameValidationFunction('avatar'), async 
             let targetAvatars;
             if (avatars.length > 0) {
                 for (const avatar of avatars) {
-                    if (typeof avatar !== 'string' || forbiddenRegExp.test(avatar) || path.extname(avatar).toLowerCase() !== '.png') {
+                    if (typeof avatar !== 'string' || forbiddenRegExp.test(avatar) || !/\.(png|json)$/i.test(avatar)) {
                         return response.status(400).send({ message: `Invalid avatar filename: ${avatar}` });
                     }
                 }
@@ -2066,7 +2094,7 @@ router.post('/delete', validateAvatarUrlMiddleware, async function (request, res
         characterIndex.delete(request.user.profile.handle, request.body.avatar_url);
         // markDirty already called by delete(); debounced async flush will persist.
     }
-    let dir_name = (request.body.avatar_url.replace('.png', ''));
+    let dir_name = (request.body.avatar_url.replace(/\.(png|json)$/i, ''));
 
     if (!dir_name.length) {
         console.error('Malicious dirname prevented');
@@ -2153,7 +2181,7 @@ router.post('/chats', validateAvatarUrlMiddleware, async function (request, resp
     try {
         if (!request.body) return response.sendStatus(400);
 
-        const characterDirectory = (request.body.avatar_url).replace('.png', '');
+        const characterDirectory = (request.body.avatar_url).replace(/\.(png|json)$/i, '');
         const chatsDirectory = path.join(request.user.directories.chats, characterDirectory);
 
         if (!fs.existsSync(chatsDirectory)) {
@@ -2195,7 +2223,8 @@ router.post('/chats', validateAvatarUrlMiddleware, async function (request, resp
  */
 function getPngName(file, directories) {
     file = sanitize(file);
-    return getUniqueName(file, (name) => fs.existsSync(path.join(directories.characters, `${name}.png`)),
+    return getUniqueName(file, (name) => fs.existsSync(path.join(directories.characters, `${name}.png`))
+        || fs.existsSync(path.join(directories.characters, `${name}.json`)),
         { nameBuilder: (base, i) => i === 0 ? base : `${base}${i}`, startIndex: 0, maxTries: 10000 }) ?? file;
 }
 
@@ -2311,21 +2340,40 @@ router.post('/export', validateAvatarUrlMiddleware, async function (request, res
             return response.sendStatus(400);
         }
 
-        let filename = path.join(request.user.directories.characters, request.body.avatar_url);
+        const charactersRoot = path.resolve(request.user.directories.characters);
+        let filename;
+        try {
+            filename = resolveInside(charactersRoot, request.body.avatar_url);
+        } catch {
+            return response.sendStatus(403);
+        }
 
-        if (!fs.existsSync(filename) || !isPathSafe(request.user.directories.characters, request.body.avatar_url)) {
+        if (!fs.existsSync(filename)) {
             return response.sendStatus(404);
         }
 
         switch (request.body.format) {
             case 'png': {
-                const rawBuffer = await fsPromises.readFile(filename);
-                const rawData = read(rawBuffer);
+                const isJsonCard = isJsonCharacterFile(filename);
+                let rawBuffer;
+                let rawData;
+                if (isJsonCard) {
+                    // JSON cards have no artwork: export them inside the default PNG avatar.
+                    rawData = await readCharacterData(filename);
+                    if (rawData === undefined) return response.sendStatus(400);
+                    rawBuffer = await fsPromises.readFile(DEFAULT_AVATAR_FILE);
+                } else {
+                    rawBuffer = await fsPromises.readFile(filename);
+                    rawData = read(rawBuffer);
+                }
                 const mutatedData = mutateJsonString(rawData, unsetPrivateFields);
                 const mutatedBuffer = write(rawBuffer, mutatedData);
-                const contentType = mime.lookup(filename) || 'image/png';
+                const contentType = isJsonCard ? 'image/png' : (mime.lookup(filename) || 'image/png');
+                const downloadName = isJsonCard
+                    ? path.basename(filename).replace(/\.json$/i, '.png')
+                    : path.basename(filename);
                 response.setHeader('Content-Type', contentType);
-                response.setHeader('Content-Disposition', `attachment; filename="${encodeURI(path.basename(filename))}"`);
+                response.setHeader('Content-Disposition', `attachment; filename="${encodeURI(downloadName)}"`);
                 return response.send(mutatedBuffer);
             }
             case 'json': {
@@ -2388,13 +2436,20 @@ router.post('/export/batch', async function (request, response) {
         }
 
         // Validate all avatar paths up front so we can fail fast and avoid a partial ZIP.
+        const charactersRoot = path.resolve(request.user.directories.characters);
         const validEntries = [];
         for (const avatar of avatars) {
-            if (typeof avatar !== 'string' || !isPathSafe(request.user.directories.characters, avatar)) {
+            if (typeof avatar !== 'string') {
                 console.warn(`Batch export: skipping unsafe avatar path: ${avatar}`);
                 continue;
             }
-            const filePath = path.join(request.user.directories.characters, avatar);
+            let filePath;
+            try {
+                filePath = resolveInside(charactersRoot, avatar);
+            } catch {
+                console.warn(`Batch export: skipping unsafe avatar path: ${avatar}`);
+                continue;
+            }
             if (!fs.existsSync(filePath)) {
                 console.warn(`Batch export: skipping missing file: ${avatar}`);
                 continue;
@@ -2431,12 +2486,25 @@ router.post('/export/batch', async function (request, response) {
         await mapWithConcurrency(validEntries, characterListConcurrency, async ({ avatar, filePath }) => {
             try {
                 if (format === 'png') {
-                    const rawBuffer = await fsPromises.readFile(filePath);
-                    const rawData = read(rawBuffer);
+                    const isJsonCard = isJsonCharacterFile(filePath);
+                    let rawBuffer;
+                    let rawData;
+                    if (isJsonCard) {
+                        rawData = await readCharacterData(filePath);
+                        if (rawData === undefined) {
+                            console.warn(`Batch export: no character data in ${avatar}, skipping.`);
+                            return;
+                        }
+                        rawBuffer = await fsPromises.readFile(DEFAULT_AVATAR_FILE);
+                    } else {
+                        rawBuffer = await fsPromises.readFile(filePath);
+                        rawData = read(rawBuffer);
+                    }
                     const mutatedData = mutateJsonString(rawData, unsetPrivateFields);
                     const mutatedBuffer = write(rawBuffer, mutatedData);
                     // Preserve subdirectory structure in the archive entry name.
-                    archive.append(mutatedBuffer, { name: avatar });
+                    const entryName = isJsonCard ? avatar.replace(/\.json$/i, '.png') : avatar;
+                    archive.append(mutatedBuffer, { name: entryName });
                 } else {
                     // json format
                     const json = await readCharacterData(filePath);
@@ -2447,7 +2515,7 @@ router.post('/export/batch', async function (request, response) {
                     const jsonObject = getCharaCardV2(JSON.parse(json), request.user.directories);
                     unsetPrivateFields(jsonObject);
                     const jsonString = JSON.stringify(jsonObject, null, 4);
-                    const jsonName = avatar.replace(/\.png$/i, '.json');
+                    const jsonName = avatar.replace(/\.(png|json)$/i, '.json');
                     archive.append(jsonString, { name: jsonName });
                 }
             } catch (err) {

@@ -126,7 +126,7 @@ function parseTimestamp(timestamp) {
 async function collectAndCreateStats(chatsPath, charactersPath) {
     const files = await readdir(charactersPath);
 
-    const pngFiles = files.filter((file) => file.endsWith('.png'));
+    const pngFiles = files.filter((file) => /\.(png|json)$/i.test(file));
 
     let processingPromises = pngFiles.map((file) =>
         calculateStats(chatsPath, file),
@@ -269,7 +269,7 @@ function countWordsInString(str) {
  * @return {object}          An object containing the calculated statistics.
  */
 const calculateStats = (chatsPath, item) => {
-    const chatDir = path.join(chatsPath, item.replace('.png', ''));
+    const chatDir = path.join(chatsPath, item.replace(/\.(png|json)$/i, ''));
     const stats = {
         total_gen_time: 0,
         user_word_count: 0,

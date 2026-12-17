@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, test, expect, jest } from '@jest/globa
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { getImages, findPngFilesRecursiveAsync, invalidateDirListCache } from '../src/util';
+import { getImages, findPngFilesRecursive, findPngFilesRecursiveAsync, invalidateDirListCache } from '../src/util';
 import { MEDIA_REQUEST_TYPE } from '../src/constants';
 
 describe('getImages', () => {
@@ -196,5 +196,36 @@ describe('dirListCache freshness (subdirectory changes)', () => {
         invalidateDirListCache(path.join(os.tmpdir(), 'some-other-unrelated-dir'));
         const after = await findPngFilesRecursiveAsync(tmpRoot);
         expect(after).toEqual(['a.png']);
+    });
+
+    test('discovers PNG files with uppercase extensions in root and subfolders', async () => {
+        const sub = path.join(tmpRoot, 'sub');
+        fs.mkdirSync(sub, { recursive: true });
+        fs.writeFileSync(path.join(tmpRoot, 'top.PNG'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+        fs.writeFileSync(path.join(tmpRoot, 'lower.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+        fs.writeFileSync(path.join(sub, 'nested.Png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+
+        const expected = ['lower.png', 'sub/nested.Png', 'top.PNG'];
+        expect(findPngFilesRecursive(tmpRoot).sort()).toEqual(expected);
+        expect((await findPngFilesRecursiveAsync(tmpRoot)).sort()).toEqual(expected);
+
+        // A newly dropped uppercase-extension card must be picked up on the next scan.
+        fs.writeFileSync(path.join(sub, 'added.PNG'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+        expect((await findPngFilesRecursiveAsync(tmpRoot)).sort()).toEqual([...expected, 'sub/added.PNG'].sort());
+    });
+
+    test('discovers JSON character card files alongside PNGs in root and subfolders', async () => {
+        const sub = path.join(tmpRoot, 'sub');
+        fs.mkdirSync(sub, { recursive: true });
+        fs.writeFileSync(path.join(tmpRoot, 'card.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+        fs.writeFileSync(path.join(tmpRoot, 'card.json'), '{}');
+        fs.writeFileSync(path.join(sub, 'nested.JSON'), '{}');
+
+        const expected = ['card.json', 'card.png', 'sub/nested.JSON'];
+        expect(findPngFilesRecursive(tmpRoot).sort()).toEqual(expected);
+        expect((await findPngFilesRecursiveAsync(tmpRoot)).sort()).toEqual(expected);
+
+        fs.writeFileSync(path.join(sub, 'added.json'), '{}');
+        expect((await findPngFilesRecursiveAsync(tmpRoot)).sort()).toEqual([...expected, 'sub/added.json'].sort());
     });
 });
