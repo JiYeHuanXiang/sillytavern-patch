@@ -138,7 +138,7 @@ describe('getImages', () => {
     });
 });
 
-describe('dirListCache invalidation (subdirectory staleness)', () => {
+describe('dirListCache freshness (subdirectory changes)', () => {
     let tmpRoot;
 
     beforeEach(() => {
@@ -151,7 +151,7 @@ describe('dirListCache invalidation (subdirectory staleness)', () => {
         invalidateDirListCache(tmpRoot);
     });
 
-    test('adding a PNG inside a subdirectory is visible after invalidation', async () => {
+    test('adding a PNG inside a subdirectory is visible without manual invalidation', async () => {
         const sub = path.join(tmpRoot, 'sub');
         fs.mkdirSync(sub, { recursive: true });
         fs.writeFileSync(path.join(tmpRoot, 'top.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
@@ -162,28 +162,31 @@ describe('dirListCache invalidation (subdirectory staleness)', () => {
         expect(files.length).toBe(2);
 
         // Add a second PNG inside the subdirectory. The parent dir's mtime does
-        // NOT change on most filesystems, so without invalidation the cached
-        // result would miss the new file.
+        // NOT change on most filesystems; the subdirectory's own mtime does, so
+        // the next scan must pick up the new file even without invalidation.
         fs.writeFileSync(path.join(sub, 'nested2.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
 
-        // Stale cache hit (buggy path) would still return 2.
-        const stale = await findPngFilesRecursiveAsync(tmpRoot);
-        if (stale.length === 3) {
-            // Filesystem reports the parent mtime as changed (some platforms do);
-            // the point of this test is the post-invalidation correctness, so just
-            // confirm invalidation doesn't break it and move on.
-            invalidateDirListCache(tmpRoot);
-            const after = await findPngFilesRecursiveAsync(tmpRoot);
-            expect(after.length).toBe(3);
-            return;
-        }
-        expect(stale.length).toBe(2);
-
-        // After invalidation the new file must appear.
-        invalidateDirListCache(tmpRoot);
         files = await findPngFilesRecursiveAsync(tmpRoot);
         expect(files.length).toBe(3);
         expect(files.map(f => path.basename(f)).sort()).toEqual(['nested.png', 'nested2.png', 'top.png']);
+
+        // Explicit invalidation remains a safe no-op that still returns the fresh list.
+        invalidateDirListCache(tmpRoot);
+        const after = await findPngFilesRecursiveAsync(tmpRoot);
+        expect(after.length).toBe(3);
+    });
+
+    test('removing a PNG inside a subdirectory is visible without manual invalidation', async () => {
+        const sub = path.join(tmpRoot, 'sub');
+        fs.mkdirSync(sub, { recursive: true });
+        fs.writeFileSync(path.join(sub, 'a.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+        fs.writeFileSync(path.join(sub, 'b.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+
+        expect((await findPngFilesRecursiveAsync(tmpRoot)).length).toBe(2);
+        fs.unlinkSync(path.join(sub, 'a.png'));
+
+        const files = await findPngFilesRecursiveAsync(tmpRoot);
+        expect(files.map(f => path.basename(f))).toEqual(['b.png']);
     });
 
     test('invalidation is a no-op for an unrelated directory', async () => {

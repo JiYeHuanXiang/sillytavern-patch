@@ -1876,63 +1876,87 @@ export function invalidateFirefoxCache(file, request, response) {
 }
 
 /**
- * In-memory cache for the results of findPngFilesRecursiveAsync, keyed by
- * directory path. Invalidation is based on the top-level directory mtime:
- * when the directory's mtime changes (files added/removed/renamed), the cache
- * entry is stale and a fresh scan is performed.
- *
- * On a server with thousands of character cards in nested subdirectories,
- * this avoids re-scanning the entire tree on every /api/characters/all call.
- * @type {Map<string, {mtimeMs: number, result: string[]}>}
+ * In-memory cache for directory entries of findPngFilesRecursiveAsync, keyed by
+ * directory path. Each directory's own listing is fingerprinted with that
+ * directory's mtimeMs, so adding/removing/renaming files in ANY part of the tree
+ * invalidates only the affected directory. A top-level-only fingerprint would
+ * miss mutations inside subdirectories (which do not change the parent's mtime),
+ * leaving externally added/moved cards invisible to the character list until a
+ * server restart.
+ * @type {Map<string, {mtimeMs: number, entries: {name: string, isFile: boolean, isDir: boolean}[]}>}
  */
 const dirListCache = new Map();
+
+/**
+ * Reads a directory's entries, reusing the cached listing when the directory's
+ * mtime is unchanged. Returns null when the directory cannot be read.
+ * @param {string} dirPath Directory to read
+ * @returns {Promise<{name: string, isFile: boolean, isDir: boolean}[] | null>} Entries (dirs and png files only)
+ */
+async function readDirEntriesCached(dirPath) {
+    const dirStat = await fs.promises.stat(dirPath).catch(() => null);
+    if (!dirStat) {
+        dirListCache.delete(dirPath);
+        return null;
+    }
+    const cached = dirListCache.get(dirPath);
+    if (cached && cached.mtimeMs === dirStat.mtimeMs) {
+        return cached.entries;
+    }
+    let rawEntries;
+    try {
+        rawEntries = await fs.promises.readdir(dirPath, { withFileTypes: true });
+    } catch {
+        dirListCache.delete(dirPath);
+        return null;
+    }
+    const entries = [];
+    for (const entry of rawEntries) {
+        let isFile = entry.isFile();
+        let isDir = entry.isDirectory();
+        if (!isFile && !isDir) {
+            try {
+                const stat = await fs.promises.stat(path.join(dirPath, entry.name));
+                isFile = stat.isFile();
+                isDir = stat.isDirectory();
+            } catch {
+                continue;
+            }
+        }
+        if (isDir || (isFile && entry.name.endsWith('.png'))) {
+            entries.push({ name: entry.name, isFile, isDir });
+        }
+    }
+    dirListCache.set(dirPath, { mtimeMs: dirStat.mtimeMs, entries });
+    return entries;
+}
 
 /**
  * Asynchronous version of findPngFilesRecursive.
  * Uses fs.promises.readdir + fs.promises.stat to avoid blocking the event loop
  * on slow I/O (especially important on Android/Termux with FUSE filesystems).
  *
- * Results are cached in memory with the top-level directory's mtimeMs as the
- * fingerprint. When the mtime hasn't changed, the cached list is returned
- * directly — no recursive scan is performed.
+ * Each directory listing is cached in memory and revalidated against that
+ * directory's own mtimeMs, so changes anywhere in the tree (including external
+ * file-manager/sync edits inside subdirectories) are picked up on the next scan.
  *
  * @param {string} dirPath Directory to scan
  * @param {Set<string>} [seen] Internal cycle guard
  * @returns {Promise<string[]>} Array of relative paths to .png files (forward slashes)
  */
 export async function findPngFilesRecursiveAsync(dirPath, seen = new Set()) {
-    // Check the in-memory cache first
-    const dirStat = await fs.promises.stat(dirPath).catch(() => null);
-    if (dirStat) {
-        const cached = dirListCache.get(dirPath);
-        if (cached && cached.mtimeMs === dirStat.mtimeMs) {
-            // Cache hit — return a shallow copy so callers can't mutate the cache
-            return cached.result.slice();
-        }
-    }
-
-    // Cache miss — perform the scan
-    const result = await _findPngFilesRecursiveAsyncInner(dirPath, seen);
-
-    // Update cache if we got a valid dirStat
-    if (dirStat) {
-        dirListCache.set(dirPath, { mtimeMs: dirStat.mtimeMs, result });
-    }
-
-    return result;
+    return _findPngFilesRecursiveAsyncInner(dirPath, seen);
 }
 
 /**
  * Invalidate cached directory listings that overlap dirPath.
  *
- * The cache is keyed by directory path and fingerprinted with the top-level
- * dir mtime, which means a mutation inside a subdirectory does NOT change the
- * parent's mtime and the cached full-tree result stays stale forever. Call this
- * after any character-card write/delete/rename under the characters directory
- * so the next /api/characters/all scan picks up filesystem changes.
+ * Directory listings are fingerprinted per directory, so nested mutations are
+ * normally detected automatically. Explicit invalidation is still useful on
+ * filesystems with coarse mtime granularity or when a mutation happens within
+ * the same mtime tick as the cached scan.
  *
- * Clears: the entry for dirPath itself, plus any cached ancestor (a mutation
- * inside a subdir invalidates the parent's cached full-tree result) or descendant.
+ * Clears: the entry for dirPath itself, plus any cached ancestor or descendant.
  * @param {string} dirPath Directory whose cached listing(s) should be dropped
  */
 export function invalidateDirListCache(dirPath) {
@@ -1946,16 +1970,14 @@ export function invalidateDirListCache(dirPath) {
 }
 
 /**
- * Inner recursive scan implementation (no caching).
+ * Inner recursive scan implementation.
  * @param {string} dirPath
  * @param {Set<string>} seen
  * @returns {Promise<string[]>}
  */
 async function _findPngFilesRecursiveAsyncInner(dirPath, seen) {
-    let entries;
-    try {
-        entries = await fs.promises.readdir(dirPath, { withFileTypes: true });
-    } catch {
+    const entries = await readDirEntriesCached(dirPath);
+    if (!entries) {
         return [];
     }
 
@@ -1963,22 +1985,8 @@ async function _findPngFilesRecursiveAsyncInner(dirPath, seen) {
     const subdirs = [];
 
     for (const entry of entries) {
-        const entryPath = path.join(dirPath, entry.name);
-
-        let isFile = entry.isFile();
-        let isDir = entry.isDirectory();
-        if (!isFile && !isDir) {
-            try {
-                const stat = await fs.promises.stat(entryPath);
-                isFile = stat.isFile();
-                isDir = stat.isDirectory();
-            } catch {
-                isFile = false;
-                isDir = false;
-            }
-        }
-
-        if (isDir) {
+        if (entry.isDir) {
+            const entryPath = path.join(dirPath, entry.name);
             let realSubPath;
             try {
                 realSubPath = await fs.promises.realpath(entryPath);
@@ -1993,7 +2001,7 @@ async function _findPngFilesRecursiveAsyncInner(dirPath, seen) {
             continue;
         }
 
-        if (isFile && entry.name.endsWith('.png')) {
+        if (entry.isFile && entry.name.endsWith('.png')) {
             result.push(entry.name);
         }
     }
