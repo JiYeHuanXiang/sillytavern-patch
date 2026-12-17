@@ -2347,6 +2347,59 @@ function validateStoryString(storyString, params) {
 }
 
 
+// Force pinyin collation so Chinese names sort A-Z by pinyin regardless of device locale,
+// and ignore punctuation/whitespace so decorative prefixes do not break the order.
+const nameCollator = new Intl.Collator('zh-CN', { ignorePunctuation: true });
+const numericNameCollator = new Intl.Collator('zh-CN', { ignorePunctuation: true, numeric: true });
+const NAME_LEADING_DECOR = /^[^\p{L}\p{N}]+/u;
+const HAN_CHAR = /^\p{Script=Han}/u;
+const NUMBER_CHAR = /^\p{N}/u;
+
+/**
+ * Builds a sort key for names, ignoring leading decorative punctuation/symbols.
+ * Group order: 0 Chinese (pinyin), 1 letters/English, 2 numbers, 3 pure symbols.
+ * @param {any} value Name value
+ * @returns {{ group: number, key: string, raw: string }} Sort info
+ */
+function getNameSortInfo(value) {
+    const raw = String(value ?? '');
+    const key = raw.replace(NAME_LEADING_DECOR, '');
+    if (!key) {
+        return { group: 3, key: raw, raw };
+    }
+    const first = String.fromCodePoint(key.codePointAt(0));
+    if (HAN_CHAR.test(first)) {
+        return { group: 0, key, raw };
+    }
+    if (NUMBER_CHAR.test(first)) {
+        return { group: 2, key, raw };
+    }
+    return { group: 1, key, raw };
+}
+
+/**
+ * Compares two names by group order: Chinese pinyin, English, numbers, pure symbols.
+ * @param {any} a First name
+ * @param {any} b Second name
+ * @returns {number} Comparison result
+ */
+function compareNames(a, b) {
+    const aInfo = getNameSortInfo(a);
+    const bInfo = getNameSortInfo(b);
+    if (aInfo.group !== bInfo.group) {
+        return aInfo.group - bInfo.group;
+    }
+    const collator = aInfo.group === 2 ? numericNameCollator : nameCollator;
+    const result = collator.compare(aInfo.key, bInfo.key);
+    if (result !== 0) {
+        return result;
+    }
+    if (aInfo.raw === bInfo.raw) {
+        return 0;
+    }
+    return aInfo.raw < bInfo.raw ? -1 : 1;
+}
+
 const sortFunc = (a, b) => power_user.sort_order == 'asc' ? compareFunc(a, b) : compareFunc(b, a);
 const compareFunc = (first, second) => {
     const a = first[power_user.sort_field];
@@ -2366,7 +2419,7 @@ const compareFunc = (first, second) => {
             return a < b ? -1 : 1;         // Sort non-boolean values normally
         default:
             return typeof a == 'string'
-                ? a.localeCompare(b)
+                ? compareNames(a, b)
                 : a - b;
     }
 };
